@@ -54,10 +54,8 @@ class CanonicalStepDerivationRepository : BaseMetricReadRepository() {
         StepSamplesTable
             .leftJoin(IngestionRecordsTable, { ingestionRecordId }, { IngestionRecordsTable.id })
             .select(StepSamplesTable.columns + IngestionRecordsTable.googleStepAllocationPriority)
-            .where {
-                (StepSamplesTable.startAt less dayEnd.toDbTimestamp()) and
-                    (StepSamplesTable.endAt greater dayStart.toDbTimestamp())
-            }.orderBy(StepSamplesTable.startAt to SortOrder.ASC, StepSamplesTable.id to SortOrder.ASC)
+            .where(StepTimeRangeOverlaps(dayStart.toDbTimestamp(), dayEnd.toDbTimestamp()))
+            .orderBy(StepSamplesTable.startAt to SortOrder.ASC, StepSamplesTable.id to SortOrder.ASC)
             .map(::toStepSampleRow)
 
     fun rawSampleIdsForDay(
@@ -66,10 +64,8 @@ class CanonicalStepDerivationRepository : BaseMetricReadRepository() {
     ): Set<Int> =
         StepSamplesTable
             .select(StepSamplesTable.id)
-            .where {
-                (StepSamplesTable.startAt less dayEnd.toDbTimestamp()) and
-                    (StepSamplesTable.endAt greater dayStart.toDbTimestamp())
-            }.mapTo(hashSetOf()) { it[StepSamplesTable.id].value }
+            .where(StepTimeRangeOverlaps(dayStart.toDbTimestamp(), dayEnd.toDbTimestamp()))
+            .mapTo(hashSetOf()) { it[StepSamplesTable.id].value }
 
     fun persistCanonicalOutput(output: CanonicalStepOutput) {
         CanonicalStepDayBucketContributionsTable.deleteWhere {

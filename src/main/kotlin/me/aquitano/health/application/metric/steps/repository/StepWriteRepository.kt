@@ -121,10 +121,10 @@ class StepWriteRepository {
 /**
  * `step_samples.time_range && tstzrange(start, end, '[)')`. `time_range` is a stored generated
  * column that Exposed does not model, so the predicate renders by hand; using the range operator is
- * what lets the query take `step_samples_source_instance_time_range_gist_idx` instead of scanning
- * every sample of the instance.
+ * what lets the query take `step_samples_source_instance_time_range_gist_idx`. The equivalent
+ * `start_at < end AND end_at > start` can bound only one side through a btree and scans the rest.
  */
-private class StepTimeRangeOverlaps(
+internal class StepTimeRangeOverlaps(
     private val startAt: OffsetDateTime,
     private val endAt: OffsetDateTime,
 ) : Op<Boolean>() {
