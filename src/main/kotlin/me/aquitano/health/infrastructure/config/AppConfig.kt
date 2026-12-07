@@ -3,6 +3,7 @@ package me.aquitano.health.infrastructure.config
 import io.ktor.server.config.*
 import java.net.URI
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 data class AppConfig(
     val environment: RuntimeEnvironment,
@@ -11,6 +12,7 @@ data class AppConfig(
     val googleHealth: ProviderOAuthConfig,
     val withings: ProviderOAuthConfig,
     val ingestion: IngestionConfig,
+    val idleExit: IdleExitConfig?,
 )
 
 enum class RuntimeEnvironment {
@@ -33,6 +35,11 @@ enum class RuntimeEnvironment {
 
 data class IngestionConfig(
     val maxBodyBytes: Long,
+)
+
+/** Exit once nothing has run for [after]; null keeps the process up. */
+data class IdleExitConfig(
+    val after: Duration,
 )
 
 data class DatabaseConfig(
@@ -105,6 +112,15 @@ fun ApplicationConfig.toAppConfig(): AppConfig =
             IngestionConfig(
                 maxBodyBytes = optional("aqtHealth.ingestion.maxBodyBytes", "33554432").toLong(),
             ),
+        idleExit =
+            optional("aqtHealth.idleExit.after").takeIf { it.isNotBlank() }?.let { value ->
+                IdleExitConfig(
+                    after =
+                        Duration.parseOrNull(value) ?: throw AppConfigValidationException(
+                            listOf(ConfigValidationIssue("aqtHealth.idleExit.after", "must be a duration such as 10m, got '$value'")),
+                        ),
+                )
+            },
     ).also { it.validateForStartup() }
 
 fun AppConfig.validateForStartup() {
@@ -115,6 +131,9 @@ fun AppConfig.validateForStartup() {
             }
             if (database.idleInTransactionTimeout.inWholeMilliseconds !in 1..Int.MAX_VALUE.toLong()) {
                 add(ConfigValidationIssue("aqtHealth.database.idleInTransactionTimeout", "must be between 1ms and ${Int.MAX_VALUE}ms"))
+            }
+            if (idleExit != null && idleExit.after < MIN_IDLE_EXIT_AFTER) {
+                add(ConfigValidationIssue("aqtHealth.idleExit.after", "must be at least $MIN_IDLE_EXIT_AFTER or empty to stay up"))
             }
             if (auth.bootstrapApiKey.isNotBlank() && !auth.bootstrapApiKey.matches(bearerTokenPattern)) {
                 add(
@@ -161,6 +180,8 @@ fun AppConfig.validateForStartup() {
 }
 
 private val bearerTokenPattern = Regex("[A-Za-z0-9._~+/-]+=*")
+
+private val MIN_IDLE_EXIT_AFTER = 2.minutes
 
 private fun ProviderOAuthConfig.isProviderConfigured(): Boolean = clientId.isNotBlank() || clientSecret.isNotBlank()
 

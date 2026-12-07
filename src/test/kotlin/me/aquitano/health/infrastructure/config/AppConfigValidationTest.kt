@@ -76,6 +76,18 @@ class AppConfigValidationTest {
     }
 
     @Test
+    fun rejectsAnIdleExitWindowShorterThanTwoMinutes() {
+        val issues =
+            runCatching { productionConfig(idleExit = IdleExitConfig(after = 90.seconds)).validateForStartup() }
+                .exceptionOrNull()
+                .let { it as? AppConfigValidationException }
+                ?.issues
+                ?: fail("expected a 90s idle exit to fail validation")
+
+        assertEquals("aqtHealth.idleExit.after", issues.single().path)
+    }
+
+    @Test
     fun rejectsAnUnknownRuntimeEnvironmentInsteadOfFallingBackToLocal() {
         val issues =
             runCatching { MapApplicationConfig("aqtHealth.environment" to "prd").toAppConfig() }
@@ -91,6 +103,7 @@ class AppConfigValidationTest {
         bootstrapApiKey: String = "0123456789abcdef0123456789abcdef",
         maxBodyBytes: Long = 33_554_432,
         idleInTransactionTimeout: Duration = 1.minutes,
+        idleExit: IdleExitConfig? = null,
     ): AppConfig =
         AppConfig(
             environment = RuntimeEnvironment.PRODUCTION,
@@ -110,6 +123,7 @@ class AppConfigValidationTest {
             googleHealth = providerConfig("https://api.aqt-health.app/api/v2/providers/google-health/oauth/callback"),
             withings = providerConfig("https://api.aqt-health.app/api/v2/providers/withings/oauth/callback"),
             ingestion = IngestionConfig(maxBodyBytes = maxBodyBytes),
+            idleExit = idleExit,
         )
 
     private fun providerConfig(redirectUri: String): ProviderOAuthConfig =

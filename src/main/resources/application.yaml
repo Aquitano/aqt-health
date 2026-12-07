@@ -36,3 +36,5 @@ aqtHealth:
     oauthAuthUrl: "$AQT_HEALTH_WITHINGS_OAUTH_AUTH_URL:https://account.withings.com/oauth2_user/authorize2"
   ingestion:
     maxBodyBytes: "$AQT_HEALTH_INGESTION_MAX_BODY_BYTES:33554432"
+  idleExit:
+    after: "$AQT_HEALTH_IDLE_EXIT_AFTER:"

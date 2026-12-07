@@ -1,7 +1,12 @@
 package me.aquitano.health.api
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.events.EventDefinition
 import io.ktor.server.application.*
+import io.ktor.server.netty.EngineMain
+import io.ktor.server.request.path
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.aquitano.external.google.GeneratedGoogleHealthClient
 import me.aquitano.external.google.GoogleHealthProvider
 import me.aquitano.external.withings.WithingsProvider
@@ -11,26 +16,51 @@ import me.aquitano.health.di.coreModule
 import me.aquitano.health.di.ingestionModule
 import me.aquitano.health.di.metricsReadModule
 import me.aquitano.health.di.providersModule
+import me.aquitano.health.infrastructure.config.AppConfig
+import me.aquitano.health.infrastructure.config.IdleExitConfig
 import me.aquitano.health.infrastructure.config.toAppConfig
 import me.aquitano.health.infrastructure.database.DatabaseFactory
 import me.aquitano.health.infrastructure.logging.*
 import me.aquitano.health.infrastructure.repositories.SupportRepository
 import me.aquitano.health.infrastructure.security.ApiKeyHasher
+import me.aquitano.health.shared.Workload
+import org.koin.ktor.ext.get
 import org.koin.ktor.ext.inject
 import org.koin.ktor.plugin.Koin
 import org.koin.logger.slf4jLogger
 import java.time.Clock
+import java.util.concurrent.CountDownLatch
+import kotlin.system.exitProcess
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 private val logger = KotlinLogging.logger("me.aquitano.health.api.Application")
 
+/** Raised once when the idle exit window passes with nothing running. */
+val IdleExitReached = EventDefinition<Application>()
+
+/**
+ * Owns the process lifecycle so an idle exit stops the engine with zero grace. With
+ * `start(wait = true)`, Netty runs its own stop with the configured grace as soon as the listener
+ * closes, and that stop can set the quiet period first.
+ */
 fun main(args: Array<String>) {
-    io.ktor.server.netty.EngineMain
-        .main(args)
+    val server = EngineMain.createServer(args)
+    val idle = CountDownLatch(1)
+    server.monitor.subscribe(IdleExitReached) { idle.countDown() }
+    server.start(wait = false)
+    idle.await()
+    server.stop(gracePeriodMillis = 0, timeoutMillis = server.engineConfig.shutdownTimeout)
+    exitProcess(0)
 }
 
 fun Application.module() {
     configureObservability()
-    val appConfig = environment.config.toAppConfig()
+    healthApi(environment.config.toAppConfig())
+}
+
+/** Wires the whole app from [appConfig]; tests call it with a config the parser would reject. */
+fun Application.healthApi(appConfig: AppConfig) {
     logger.info { "app_starting" }
 
     val databaseFactory = DatabaseFactory()
@@ -111,6 +141,10 @@ fun Application.module() {
     val supportRepository by inject<SupportRepository>()
     val apiKeyHasher by inject<ApiKeyHasher>()
 
+    appConfig.idleExit?.let { idleExit ->
+        exitWhenIdle(idleExit, workload = get())
+    }
+
     configureHttp()
     configureAuthentication(
         supportRepository = supportRepository,
@@ -118,4 +152,27 @@ fun Application.module() {
         clock = clock,
     )
     configureRoutes(appConfig = appConfig)
+}
+
+/**
+ * Raises [IdleExitReached] once nothing has run for [IdleExitConfig.after]. Every request except
+ * the health probe holds the workload and moves the idle clock; the Docker healthcheck and the
+ * systemd readiness gate poll health, and counting them would keep the process up.
+ */
+private fun Application.exitWhenIdle(
+    idleExit: IdleExitConfig,
+    workload: Workload,
+) {
+    intercept(ApplicationCallPipeline.Setup) {
+        if (call.request.path() == HEALTH_PATH) return@intercept
+        workload.holdRequest { proceed() }
+    }
+    val checkEvery = minOf(idleExit.after / 4, 5.seconds)
+    launch {
+        while ((workload.idleFor() ?: Duration.ZERO) < idleExit.after) {
+            delay(checkEvery)
+        }
+        logger.infoWithContext("idle_exit", "after" to idleExit.after.toString())
+        monitor.raise(IdleExitReached, this@exitWhenIdle)
+    }
 }

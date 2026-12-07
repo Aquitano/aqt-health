@@ -9,7 +9,7 @@ group = "me.aquitano"
 version = "0.0.1"
 
 application {
-    mainClass = "io.ktor.server.netty.EngineMain"
+    mainClass = "me.aquitano.health.api.ApplicationKt"
 }
 
 kotlin {
