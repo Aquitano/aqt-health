@@ -378,18 +378,13 @@ class IngestionRepository {
      * Bounds of record_start_at across processed batches, used to plan replay day items.
      * Records without a record_start_at are not replayable by date and are excluded.
      */
-    fun replayDateBounds(recordTypes: Set<String>?): Pair<Instant, Instant>? {
+    fun replayDateBounds(recordTypes: Set<String>): Pair<Instant, Instant>? {
         val minStart = IngestionRecordsTable.recordStartAt.min()
         val maxStart = IngestionRecordsTable.recordStartAt.max()
-        val conditions =
-            listOfNotNull(
-                IngestionBatchesTable.status eq BatchStatus.Processed,
-                recordTypes?.let { IngestionRecordsTable.recordType inList it },
-            )
         return IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
             .select(minStart, maxStart)
-            .where(combineConditions(conditions))
+            .where { (IngestionBatchesTable.status eq BatchStatus.Processed) and (IngestionRecordsTable.recordType inList recordTypes) }
             .firstOrNull()
             ?.let { row ->
                 val min = row[minStart]?.toInstant() ?: return null
@@ -402,7 +397,7 @@ class IngestionRepository {
     fun listRecordsForReplay(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
+        recordTypes: Set<String>,
     ): List<ReplayRecordRow> =
         IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
@@ -436,7 +431,7 @@ class IngestionRepository {
     fun recordIdsForReplay(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
+        recordTypes: Set<String>,
     ): Set<Int> =
         IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
@@ -447,17 +442,12 @@ class IngestionRepository {
     private fun replayConditions(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
-    ): Op<Boolean> {
-        val conditions =
-            listOfNotNull(
-                IngestionBatchesTable.status eq BatchStatus.Processed,
-                IngestionRecordsTable.recordStartAt greaterEq dayStart.toDbTimestamp(),
-                IngestionRecordsTable.recordStartAt less dayEnd.toDbTimestamp(),
-                recordTypes?.let { IngestionRecordsTable.recordType inList it },
-            )
-        return combineConditions(conditions)
-    }
+        recordTypes: Set<String>,
+    ): Op<Boolean> =
+        (IngestionBatchesTable.status eq BatchStatus.Processed) and
+            (IngestionRecordsTable.recordType inList recordTypes) and
+            (IngestionRecordsTable.recordStartAt greaterEq dayStart.toDbTimestamp()) and
+            (IngestionRecordsTable.recordStartAt less dayEnd.toDbTimestamp())
 
     private fun recordCounts(batchIds: List<Int>): Map<Int, Int> {
         if (batchIds.isEmpty()) return emptyMap()
