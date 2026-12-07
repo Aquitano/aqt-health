@@ -55,9 +55,15 @@ class IdleExitTest : PostgresIntegrationTest() {
         }
 
     @Test
-    fun unauthorizedRequestsDoNotKeepTheProcessUp() =
+    fun onlySuccessfulRequestsKeepTheProcessUp() =
         testApplication {
             val exited = idleExitingApplication()
+
+            repeat(30) {
+                assertEquals(HttpStatusCode.OK, client.get("/api/v2/providers") { authorized() }.status)
+                delay(100)
+            }
+            assertFalse(exited.isCompleted, "successful requests must keep the process up")
 
             withTimeout(idleExit.after * 5) {
                 while (!exited.isCompleted) {
