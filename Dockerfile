@@ -43,8 +43,11 @@ export AQT_HEALTH_LOG_FORMAT=json
 start_app() {
   java "$@" -jar app.jar &
   pid=$!
+  tries=600
   until curl -fsS -o /dev/null http://127.0.0.1:8080/api/v2/admin/health 2>/dev/null; do
     kill -0 "$pid" 2>/dev/null || { echo "app exited before it became healthy" >&2; exit 1; }
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || { echo "app not healthy after 120s" >&2; exit 1; }
     sleep 0.2
   done
 }
@@ -52,10 +55,12 @@ stop_app() {
   kill -TERM "$pid"
   wait "$pid" || true
 }
-# The first start applies the migrations, so the recorded start sees an up-to-date schema.
-start_app -XX:MaxRAMPercentage=75.0
+# The first start applies the migrations, so the recorded start sees an up-to-date schema. A fixed
+# heap keeps compressed oops on whatever the build host's RAM, since a cache trained without them
+# is rejected at runtime.
+start_app -Xmx1g
 stop_app
-start_app -XX:MaxRAMPercentage=75.0 -XX:AOTCacheOutput=app.aot
+start_app -Xmx1g -XX:AOTCacheOutput=app.aot
 auth='Authorization: Bearer aot-training'
 curl -fsS -o /dev/null -H "$auth" -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/v2/ingestion/batches --data @- <<'JSON'
@@ -96,11 +101,11 @@ USER appuser
 
 EXPOSE 8080
 
-# C1 only: C2 compiles burn most of a start's CPU, and a process that exits when idle rarely runs
-# long enough to earn them back.
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:AOTCache=app.aot -XX:TieredStopAtLevel=1"
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0"
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/api/v2/admin/health || exit 1
 
-ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]
+# The cache and C1-only sit outside JAVA_OPTS so overriding it keeps them. C1 only: C2 compiles burn
+# most of a start's CPU, and a process that exits when idle rarely runs long enough to earn them back.
+ENTRYPOINT ["sh", "-c", "exec java -XX:AOTCache=app.aot -XX:TieredStopAtLevel=1 $JAVA_OPTS -jar app.jar"]
