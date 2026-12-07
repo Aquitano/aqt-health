@@ -28,9 +28,11 @@ services:
 
   app:
     image: ghcr.io/aquitano/aqt-health-api:${AQT_HEALTH_API_TAG:-latest}
-    # Loopback only: the socket on 8080 forwards here while the app runs.
+    # Loopback only: reach it through a reverse proxy or Tailscale. On demand,
+    # aqt-health.service sets AQT_HEALTH_APP_PORT, and the socket on
+    # AQT_HEALTH_API_PORT forwards there while the app runs.
     ports:
-      - "127.0.0.1:${AQT_HEALTH_API_PORT:-8081}:8080"
+      - "127.0.0.1:${AQT_HEALTH_APP_PORT:-${AQT_HEALTH_API_PORT:-8080}}:8080"
     environment:
       AQT_HEALTH_ENV: ${AQT_HEALTH_ENV:-production}
       # Database name comes from POSTGRES_DB so the two cannot drift apart.

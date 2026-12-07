@@ -8,4 +8,4 @@ Description=Wake aqt-health for scheduled syncs
 Type=oneshot
 ExecStart=@SYSTEMCTL@ reset-failed aqt-health-proxy.socket
 ExecStart=@SYSTEMCTL@ start aqt-health-proxy.socket
-ExecStart=/usr/bin/curl --max-time 120 -fsS -o /dev/null http://127.0.0.1:@PROXY_PORT@/api/v2/admin/health
+ExecStart=/usr/bin/curl --max-time 120 -fsS -o /dev/null http://127.0.0.1:@API_PORT@/api/v2/admin/health

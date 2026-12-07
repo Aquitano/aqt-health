@@ -5,7 +5,7 @@
 Description=aqt-health API socket
 
 [Socket]
-ListenStream=127.0.0.1:@PROXY_PORT@
+ListenStream=127.0.0.1:@API_PORT@
 
 [Install]
 WantedBy=sockets.target

@@ -7,6 +7,7 @@ After=docker.service
 
 [Service]
 WorkingDirectory=@DEPLOY_DIR@
+Environment=AQT_HEALTH_APP_PORT=@APP_PORT@
 # docker compose run exits on SIGTERM and leaves the container running, so the
 # container gets a fixed name that ExecStop stops and ExecStartPre clears.
 ExecStartPre=-/usr/bin/docker rm --force @CONTAINER@

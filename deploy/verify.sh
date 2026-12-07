@@ -15,7 +15,7 @@
 #   deploy/verify.sh [--user] <deploy-dir>
 #
 # It reads AQT_HEALTH_BOOTSTRAP_API_KEY, AQT_HEALTH_IDLE_EXIT_AFTER,
-# AQT_HEALTH_PROXY_PORT, AQT_HEALTH_DB_USER and POSTGRES_DB from the environment,
+# AQT_HEALTH_API_PORT, AQT_HEALTH_DB_USER and POSTGRES_DB from the environment,
 # else from <deploy-dir>/.env, and takes about three idle windows plus ten cold
 # starts. Check 3 replays yesterday's projections and holds the replay open with
 # a lock on ingestion_records, so ingestion requests wait until the lock ends.
@@ -35,7 +35,10 @@ setting() {
   if [[ -n ${!1+set} ]]; then
     printf '%s' "${!1}"
   elif grep -q "^$1=" .env 2>/dev/null; then
-    sed -n "s/^$1=//p" .env | tail -n 1
+    local value
+    value=$(sed -n "s/^$1=//p" .env | tail -n 1)
+    if [[ $value == \"*\" || $value == \'*\' ]]; then value=${value:1:-1}; fi
+    printf '%s' "$value"
   else
     printf '%s' "$2"
   fi
@@ -63,7 +66,7 @@ idle_window=$(setting AQT_HEALTH_IDLE_EXIT_AFTER 10m)
   exit 2
 }
 idle_seconds=$(seconds "$idle_window")
-base=http://127.0.0.1:$(setting AQT_HEALTH_PROXY_PORT 8080)
+base=http://127.0.0.1:$(setting AQT_HEALTH_API_PORT 8080)
 db_user=$(setting AQT_HEALTH_DB_USER aqt_health)
 db_name=$(setting POSTGRES_DB aqt_health)
 
