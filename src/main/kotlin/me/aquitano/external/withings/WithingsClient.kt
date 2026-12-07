@@ -232,7 +232,15 @@ class KtorWithingsClient(
             )
         }
 
-        val payload = AppJson.parseToJsonElement(text).jsonObject
+        // The parse error is dropped, not wrapped: its message quotes the response, tokens included.
+        val payload =
+            runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrNull()
+                ?: throw WithingsHttpException(
+                    "withings_token_request_failed",
+                    "Withings OAuth token response was not a JSON object",
+                    providerAction = "requesttoken",
+                    providerEndpoint = config.oauthTokenUrl,
+                )
         val withingsStatus = payload["status"]?.jsonPrimitive?.intOrNull
         if (withingsStatus != 0) {
             throw WithingsHttpException(
