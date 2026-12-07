@@ -26,28 +26,14 @@ import kotlin.test.assertFalse
 import kotlin.time.Duration.Companion.seconds
 
 class IdleExitTest : PostgresIntegrationTest() {
+    private val idleExit = IdleExitConfig(after = 1.seconds)
+    private val provider = BlockingProvider()
+    private val database = PostgresTestDatabase.config()
+
     @Test
     fun anAbandonedSyncJobKeepsTheProcessUpUntilItFinishes() =
         testApplication {
-            val provider = BlockingProvider()
-            val database = PostgresTestDatabase.config()
-            val idleExit = IdleExitConfig(after = 1.seconds)
-            val exited = CompletableDeferred<Unit>()
-            environment {
-                config =
-                    MapApplicationConfig(
-                        *PostgresTestDatabase.ktorConfigEntries(database),
-                        "aqtHealth.auth.bootstrapClientName" to "test-client",
-                        "aqtHealth.auth.bootstrapApiKey" to TEST_API_KEY,
-                    )
-            }
-            application {
-                monitor.subscribe(KoinApplicationStarted) { koinApplication ->
-                    koinApplication.koin.loadModules(listOf(module { single { HealthProviderRegistry(listOf(provider)) } }))
-                }
-                monitor.subscribe(IdleExitReached) { exited.complete(Unit) }
-                healthApi(environment.config.toAppConfig().copy(idleExit = idleExit))
-            }
+            val exited = idleExitingApplication()
 
             val start =
                 client.post("/api/v2/providers/${provider.providerCode}/sync-jobs") {
@@ -67,4 +53,37 @@ class IdleExitTest : PostgresIntegrationTest() {
             assertEquals("processed", database.queryString("SELECT status FROM provider_sync_jobs WHERE id = '$jobId'"))
             assertEquals("0", database.queryString("SELECT restart_count FROM provider_sync_jobs WHERE id = '$jobId'"))
         }
+
+    @Test
+    fun unauthorizedRequestsDoNotKeepTheProcessUp() =
+        testApplication {
+            val exited = idleExitingApplication()
+
+            withTimeout(idleExit.after * 5) {
+                while (!exited.isCompleted) {
+                    assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v2/providers").status)
+                    delay(100)
+                }
+            }
+        }
+
+    private fun ApplicationTestBuilder.idleExitingApplication(): CompletableDeferred<Unit> {
+        val exited = CompletableDeferred<Unit>()
+        environment {
+            config =
+                MapApplicationConfig(
+                    *PostgresTestDatabase.ktorConfigEntries(database),
+                    "aqtHealth.auth.bootstrapClientName" to "test-client",
+                    "aqtHealth.auth.bootstrapApiKey" to TEST_API_KEY,
+                )
+        }
+        application {
+            monitor.subscribe(KoinApplicationStarted) { koinApplication ->
+                koinApplication.koin.loadModules(listOf(module { single { HealthProviderRegistry(listOf(provider)) } }))
+            }
+            monitor.subscribe(IdleExitReached) { exited.complete(Unit) }
+            healthApi(environment.config.toAppConfig().copy(idleExit = idleExit))
+        }
+        return exited
+    }
 }

@@ -156,8 +156,9 @@ fun Application.healthApi(appConfig: AppConfig) {
 
 /**
  * Raises [IdleExitReached] once nothing has run for [IdleExitConfig.after]. Every request except
- * the health probe holds the workload and moves the idle clock; the Docker healthcheck and the
- * systemd readiness gate poll health, and counting them would keep the process up.
+ * the health probe holds the workload while it runs; the Docker healthcheck and the systemd
+ * readiness gate poll health, and counting them would keep the process up. Only a response below
+ * 400 moves the idle clock, so scanners' 401s and 404s cannot keep it up either.
  */
 private fun Application.exitWhenIdle(
     idleExit: IdleExitConfig,
@@ -165,7 +166,10 @@ private fun Application.exitWhenIdle(
 ) {
     intercept(ApplicationCallPipeline.Setup) {
         if (call.request.path() == HEALTH_PATH) return@intercept
-        workload.holdRequest { proceed() }
+        workload.holdRequest {
+            proceed()
+            call.response.status()?.let { it.value < 400 } == true
+        }
     }
     val checkEvery = minOf(idleExit.after / 4, 5.seconds)
     launch {
