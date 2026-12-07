@@ -96,7 +96,9 @@ USER appuser
 
 EXPOSE 8080
 
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:AOTCache=app.aot"
+# C1 only: C2 compiles burn most of a start's CPU, and a process that exits when idle rarely runs
+# long enough to earn them back.
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:AOTCache=app.aot -XX:TieredStopAtLevel=1"
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/api/v2/admin/health || exit 1
