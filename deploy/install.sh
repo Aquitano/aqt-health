@@ -61,7 +61,8 @@ done
 "${systemctl[@]}" daemon-reload
 "${systemctl[@]}" enable --now aqt-health-proxy.socket aqt-health-wake.timer
 # A rerun with a new port takes effect only once the socket restarts, and systemd
-# refuses to start a socket while the service it triggered still runs.
-"${systemctl[@]}" stop aqt-health-proxy.service aqt-health.service
+# refuses to start a socket while the proxy it triggered still runs. Stopping the
+# app stops the proxy too, through BindsTo.
+"${systemctl[@]}" stop aqt-health.service
 "${systemctl[@]}" restart aqt-health-proxy.socket
 echo "Installed the units into $unit_dir: clients call 127.0.0.1:$api_port, the app listens on 127.0.0.1:$app_port"
