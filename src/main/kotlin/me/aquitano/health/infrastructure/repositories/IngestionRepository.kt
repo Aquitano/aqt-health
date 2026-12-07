@@ -209,22 +209,30 @@ class IngestionRepository {
         batchId: Int,
         records: List<NewIngestionRecord>,
         now: Instant,
-    ): List<IngestionRecordRef> =
-        records.chunked(INSERT_CHUNK_SIZE).flatMap { chunk ->
-            val rows =
-                IngestionRecordsTable.batchInsert(chunk) { (record, normalizedJson) ->
-                    this[IngestionRecordsTable.batchId] = batchId
-                    this[IngestionRecordsTable.recordType] = record.recordType
-                    this[IngestionRecordsTable.providerRecordId] = record.providerRecordId
-                    this[IngestionRecordsTable.normalizedRecordJson] = normalizedJson
-                    this[IngestionRecordsTable.recordStartAt] = record.recordStartAt?.toDbTimestamp()
-                    this[IngestionRecordsTable.recordEndAt] = record.recordEndAt?.toDbTimestamp()
-                    this[IngestionRecordsTable.createdAt] = now.toDbTimestamp()
-                }
-            chunk.zip(rows) { inserted, row ->
-                IngestionRecordRef(id = row[IngestionRecordsTable.id].value, record = inserted.record)
+    ): List<IngestionRecordRef> {
+        val refs = records.zip(reserveRecordIds(records.size))
+        refs.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
+            IngestionRecordsTable.batchInsert(chunk, useMultiRowValues = true, shouldReturnGeneratedValues = false) { (inserted, id) ->
+                this[IngestionRecordsTable.id] = id
+                this[IngestionRecordsTable.batchId] = batchId
+                this[IngestionRecordsTable.recordType] = inserted.record.recordType
+                this[IngestionRecordsTable.providerRecordId] = inserted.record.providerRecordId
+                this[IngestionRecordsTable.normalizedRecordJson] = inserted.normalizedJson
+                this[IngestionRecordsTable.recordStartAt] = inserted.record.recordStartAt?.toDbTimestamp()
+                this[IngestionRecordsTable.recordEndAt] = inserted.record.recordEndAt?.toDbTimestamp()
+                this[IngestionRecordsTable.createdAt] = now.toDbTimestamp()
             }
         }
+        return refs.map { (inserted, id) -> IngestionRecordRef(id = id, record = inserted.record) }
+    }
+
+    // Reserving ids up front lets the insert skip RETURNING, which would send every row's jsonb back.
+    private fun reserveRecordIds(count: Int): List<Int> {
+        if (count == 0) return emptyList()
+        val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count)"
+        val ids = TransactionManager.current().exec(sql) { rows -> buildList(count) { while (rows.next()) add(rows.getInt(1)) } }
+        return requireNotNull(ids)
+    }
 
     fun markProcessed(
         batchId: Int,
