@@ -8,31 +8,87 @@ import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.insertIgnoreAndGetId
 import org.jetbrains.exposed.v1.jdbc.select
 import java.time.Instant
 import java.time.OffsetDateTime
 
 private const val GOOGLE_HEALTH_PROVIDER_CODE = "google_health"
+private const val INSERT_CHUNK_SIZE = 1_000
+
+data class StepSampleWrite(
+    val ingestionRecordId: Int,
+    val record: StepIntervalRecord,
+)
 
 class StepWriteRepository {
-    fun insertStepSample(
+    /**
+     * Returns the ingestion record ids whose sample was inserted; the rest were duplicates.
+     * Google Health samples go one at a time because each one is checked for overlap against the
+     * samples inserted before it. Other providers are deduplicated on provider record id up front,
+     * which is authoritative under the per-source advisory lock the writer holds, and then
+     * inserted in multi-row statements.
+     */
+    fun insertStepSamples(
         provider: String,
+        sourceInstanceId: Int,
+        writes: List<StepSampleWrite>,
+        now: Instant,
+        acceptedGoogleStepIds: Set<Int>,
+    ): Set<Int> {
+        if (normalizeProviderCode(provider) == GOOGLE_HEALTH_PROVIDER_CODE) {
+            return writes
+                .filter { (ingestionRecordId, record) ->
+                    insertGoogleStepSample(
+                        sourceInstanceId,
+                        ingestionRecordId,
+                        record,
+                        now,
+                        preserveAcceptance = ingestionRecordId in acceptedGoogleStepIds,
+                    )
+                }.mapTo(hashSetOf()) { it.ingestionRecordId }
+        }
+        val seenProviderRecordIds = existingProviderRecordIds(sourceInstanceId, writes)
+        val toInsert = writes.filter { write -> write.record.providerRecordId?.let(seenProviderRecordIds::add) ?: true }
+        toInsert.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
+            StepSamplesTable.batchInsert(chunk, useMultiRowValues = true, ignore = true, shouldReturnGeneratedValues = false) { (ingestionRecordId, record) ->
+                this[StepSamplesTable.sourceInstanceId] = sourceInstanceId
+                this[StepSamplesTable.ingestionRecordId] = ingestionRecordId
+                this[StepSamplesTable.providerRecordId] = record.providerRecordId
+                this[StepSamplesTable.startAt] = record.startAt.toDbTimestamp()
+                this[StepSamplesTable.endAt] = record.endAt.toDbTimestamp()
+                this[StepSamplesTable.steps] = record.steps
+                this[StepSamplesTable.createdAt] = now.toDbTimestamp()
+            }
+        }
+        return toInsert.mapTo(hashSetOf()) { it.ingestionRecordId }
+    }
+
+    private fun existingProviderRecordIds(
+        sourceInstanceId: Int,
+        writes: List<StepSampleWrite>,
+    ): MutableSet<String> =
+        writes
+            .mapNotNull { it.record.providerRecordId }
+            .distinct()
+            .chunked(INSERT_CHUNK_SIZE)
+            .flatMapTo(hashSetOf()) { chunk ->
+                StepSamplesTable
+                    .select(StepSamplesTable.providerRecordId)
+                    .where { (StepSamplesTable.sourceInstanceId eq sourceInstanceId) and (StepSamplesTable.providerRecordId inList chunk) }
+                    .mapNotNull { it[StepSamplesTable.providerRecordId] }
+            }
+
+    private fun insertGoogleStepSample(
         sourceInstanceId: Int,
         ingestionRecordId: Int,
         record: StepIntervalRecord,
         now: Instant,
-        preserveAcceptance: Boolean = false,
+        preserveAcceptance: Boolean,
     ): Boolean {
-        if (!preserveAcceptance &&
-            normalizeProviderCode(provider) == GOOGLE_HEALTH_PROVIDER_CODE &&
-            stepSampleOverlaps(
-                sourceInstanceId,
-                record,
-            )
-        ) {
-            return false
-        }
+        if (!preserveAcceptance && stepSampleOverlaps(sourceInstanceId, record)) return false
 
         return StepSamplesTable.insertIgnoreAndGetId {
             it[this.sourceInstanceId] = sourceInstanceId
