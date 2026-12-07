@@ -132,7 +132,7 @@ A request, a sync job, a replay and a running scheduler or derived-rebuild pass 
 
 Every connection to the socket starts the app, so keep the API off the public internet. The OAuth callbacks need a public HTTPS URL, so have the public reverse proxy forward only `/api/v2/providers/*/oauth/callback`, and reach everything else over Tailscale.
 
-A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. With the default 1440, a sync that runs at 05:00:20 comes due at 05:00:20 the next day, after that morning's wake, and waits until 17:00. Set `cadenceMinutes` to 660 on each account's scheduled sync, so each run comes due before the next wake. List a provider's accounts, then update each one:
+A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. The app stays up for the idle window after a wake and checks for due syncs every minute, so with the default 1440 a sync that comes due a few seconds after the wake still runs, about a minute later each day. Once that drift passes the idle window, the sync waits for the next wake. Set `cadenceMinutes` to 660 on each account's scheduled sync, so each run comes due before the next wake and syncs run at every wake. List a provider's accounts, then update each one:
 
 ```bash
 set -a; . ./.env; set +a
