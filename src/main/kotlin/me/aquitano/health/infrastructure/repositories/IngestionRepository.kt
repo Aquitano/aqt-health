@@ -227,9 +227,10 @@ class IngestionRepository {
     }
 
     // Reserving ids up front lets the insert skip RETURNING, which would send every row's jsonb back.
+    // ORDER BY keeps them ascending in record order, since the highest id marks a record's newest version.
     private fun reserveRecordIds(count: Int): List<Int> {
         if (count == 0) return emptyList()
-        val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count)"
+        val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count) ORDER BY 1"
         val ids = TransactionManager.current().exec(sql) { rows -> buildList(count) { while (rows.next()) add(rows.getInt(1)) } }
         return requireNotNull(ids)
     }
