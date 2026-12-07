@@ -40,6 +40,7 @@ In PowerShell, set `$env:AQT_HEALTH_BOOTSTRAP_API_KEY = "local-dev-key"` and run
 | `AQT_HEALTH_BOOTSTRAP_CLIENT_NAME` | `local-admin` | Name of the API client created from the bootstrap key |
 | `AQT_HEALTH_BOOTSTRAP_API_KEY` | empty | API key to create or rotate at startup |
 | `AQT_HEALTH_LOG_FORMAT` | `text` | `text` or `json` log lines on stdout |
+| `AQT_HEALTH_IDLE_EXIT_AFTER` | empty | Exit with code 0 once nothing has run for this long, such as `10m`, and at least `2m`; empty keeps the app up. See [deployment](#deployment) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Turns on OTLP export; see [telemetry](#telemetry) |
 
 Each provider takes seven variables, with the prefix `AQT_HEALTH_GOOGLE_` or `AQT_HEALTH_WITHINGS_`:
@@ -106,13 +107,42 @@ The SDK URL-decodes header values, so write a `+` in the base64 credential as `%
 
 When a push to `main` changes the backend, CI publishes `ghcr.io/aquitano/aqt-health-api` with the tags `latest` and `sha-<short-commit>`. The package is public, so the server needs no registry login.
 
-On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout, then run:
+On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout. Set `AQT_HEALTH_API_TAG` to a `sha-<short-commit>` tag, so an update is a tag edit and a rollback is the same edit back. The deploy file runs in production mode, logs JSON, refuses to start without `AQT_HEALTH_DB_PASSWORD` and passes the `OTEL_*` variables through. `POSTGRES_DB` names the database for both containers.
+
+### On demand
+
+The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. A cold start took 6 to 18 seconds on a busy 8-core machine. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
+
+As root, run the installer from a copy of this repo's `deploy/` directory and pass it the deploy directory:
+
+```bash
+deploy/install.sh /srv/aqt-health
+```
+
+The script fills in the deploy directory and ports, then enables the socket and the wake timer. `AQT_HEALTH_PROXY_PORT` (default `8080`) and `AQT_HEALTH_API_PORT` (default `8081`) come from the environment or the deploy directory's `.env`. Put a reverse proxy or Tailscale in front of `8080`. The units in `deploy/systemd`:
+
+- `aqt-health-proxy.socket` listens on `127.0.0.1:8080`.
+- `aqt-health-proxy.service` forwards the socket to the app with `systemd-socket-proxyd`. It stops when the app stops, and the socket then waits for the next connection.
+- `aqt-health.service` runs the app with `docker compose run` on `127.0.0.1:8081` and counts as started once `GET /api/v2/admin/health` answers. It restarts the app when it fails. The app service has `restart: "no"`, so systemd is the only thing that restarts it. The app logs to the journal, so read them with `journalctl -u aqt-health`.
+- `aqt-health-wake.timer` starts the app at 05:00 and 17:00. The scheduler's first pass at startup runs the scheduled syncs that are due, and the app exits again once they finish.
+
+A request, a sync job, a replay and a running scheduler or derived-rebuild pass each keep the app up. Only a finished request restarts the idle window. `GET /api/v2/admin/health` does neither, so the readiness check and the Docker healthcheck cannot keep the app up.
+
+A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. Set `cadenceMinutes` to 660 with `PUT /api/v2/providers/{providerCode}/accounts/{providerInstanceId}/scheduled-sync`, so each run comes due before the next wake. With 1440, a sync that runs at 05:00:20 comes due at 05:00:20 the next day, after that morning's wake, and waits until 17:00.
+
+A request that lands between the app's exit and the proxy stopping, a gap of about a second, gets a closed connection. The `aqt-health` CLI retries a read once, two seconds later.
+
+Run `deploy/verify.sh /srv/aqt-health` as root to check the setup end to end: cold reads through the socket, a replay that outlives its client, the exit afterwards, and probes across an exit. It takes about three idle windows plus ten cold starts. Its replay check locks `ingestion_records` for one idle window plus 30 seconds, so ingestion requests wait that long.
+
+### Always on
+
+To keep the app running instead, set `AQT_HEALTH_IDLE_EXIT_AFTER=` (empty) and `AQT_HEALTH_API_PORT=8080` in `.env`, then run:
 
 ```bash
 docker compose -f docker-compose.deploy.yml up -d
 ```
 
-Set `AQT_HEALTH_API_TAG` to a `sha-<short-commit>` tag. An update is then a tag edit plus `up -d`, and a rollback is the same edit back. The deploy file runs in production mode, logs JSON, refuses to start without `AQT_HEALTH_DB_PASSWORD` and passes the `OTEL_*` variables through. It binds the API to `127.0.0.1:${AQT_HEALTH_API_PORT:-8080}`, so put a reverse proxy or Tailscale in front. `POSTGRES_DB` names the database for both containers.
+The API then listens on `127.0.0.1:8080`, so put a reverse proxy or Tailscale in front. The app service has `restart: "no"`, so on this path Docker neither restarts a crashed app nor starts it after a reboot. Change it to `restart: unless-stopped` if you run the app this way.
 
 `docker-compose.yml` builds the image from source instead. Its app service also defaults to production mode, so it needs a production `.env` as well.
 
