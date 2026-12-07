@@ -113,36 +113,70 @@ On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a direc
 
 The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. A cold start took 6 to 18 seconds on a busy 8-core machine. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
 
+The host needs systemd, Docker with the compose plugin, and curl. The units use curl to wait for the app to answer and to wake it on a timer.
+
 As root, run the installer from a copy of this repo's `deploy/` directory and pass it the deploy directory:
 
 ```bash
 deploy/install.sh /srv/aqt-health
 ```
 
-The script fills in the deploy directory and ports, then enables the socket and the wake timer. `AQT_HEALTH_PROXY_PORT` (default `8080`) and `AQT_HEALTH_API_PORT` (default `8081`) come from the environment or the deploy directory's `.env`. Put a reverse proxy or Tailscale in front of `8080`. The units in `deploy/systemd`:
+The script fills in the deploy directory and ports, then enables the socket and the wake timer. `AQT_HEALTH_API_PORT` (default `8080`) is the port clients call, and the socket listens on it. The always-on deploy publishes the API on the same port. `AQT_HEALTH_APP_PORT` (default `8081`) is the loopback port the app container publishes behind the socket. Both come from the environment or the deploy directory's `.env`, and the script refuses two equal ports. After changing a port, run the script again. It stops the app and restarts the socket on the new port. The units in `deploy/systemd`:
 
 - `aqt-health-proxy.socket` listens on `127.0.0.1:8080`.
 - `aqt-health-proxy.service` forwards the socket to the app with `systemd-socket-proxyd`. It stops when the app stops, and the socket then waits for the next connection.
-- `aqt-health.service` runs the app with `docker compose run` on `127.0.0.1:8081` and counts as started once `GET /api/v2/admin/health` answers. It restarts the app when it fails. The app service has `restart: "no"`, so systemd is the only thing that restarts it. The app logs to the journal, so read them with `journalctl -u aqt-health`.
+- `aqt-health.service` runs the app with `docker compose run` on `127.0.0.1:8081` and counts as started once `GET /api/v2/admin/health` answers. It restarts the app 10 seconds after a failure. The app service has `restart: "no"`, so systemd is the only thing that restarts it. The app logs to the journal, so read them with `journalctl -u aqt-health`.
 - `aqt-health-wake.timer` starts the app at 05:00 and 17:00. The scheduler's first pass at startup runs the scheduled syncs that are due, and the app exits again once they finish.
 
-A request, a sync job, a replay and a running scheduler or derived-rebuild pass each keep the app up. Only a finished request restarts the idle window. `GET /api/v2/admin/health` does neither, so the readiness check and the Docker healthcheck cannot keep the app up.
+A request, a sync job, a replay and a running scheduler or derived-rebuild pass each keep the app up while they run. Only a request answered with a status below 400 restarts the idle window, so a 401 or a 404 does not. `GET /api/v2/admin/health` does neither, so the readiness check and the Docker healthcheck cannot keep the app up.
 
-A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. Set `cadenceMinutes` to 660 with `PUT /api/v2/providers/{providerCode}/accounts/{providerInstanceId}/scheduled-sync`, so each run comes due before the next wake. With 1440, a sync that runs at 05:00:20 comes due at 05:00:20 the next day, after that morning's wake, and waits until 17:00.
+Every connection to the socket starts the app, so keep the API off the public internet. The OAuth callbacks need a public HTTPS URL, so have the public reverse proxy forward only `/api/v2/providers/*/oauth/callback`, and reach everything else over Tailscale.
 
-A request that lands between the app's exit and the proxy stopping, a gap of about a second, gets a closed connection. The `aqt-health` CLI retries a read once, two seconds later.
+A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. With the default 1440, a sync that runs at 05:00:20 comes due at 05:00:20 the next day, after that morning's wake, and waits until 17:00. Set `cadenceMinutes` to 660 on each account's scheduled sync, so each run comes due before the next wake. List a provider's accounts, then update each one:
+
+```bash
+curl -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" http://127.0.0.1:8080/api/v2/providers/withings/accounts
+curl -X PUT -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"cadenceMinutes":660}' \
+  http://127.0.0.1:8080/api/v2/providers/withings/accounts/<providerInstanceId>/scheduled-sync
+```
+
+Do the same for `google-health`. The update keeps the sync's other settings and its next run.
+
+A request that lands between the app's exit and the proxy stopping, a gap of 0.2 to 1.5 seconds on a busy 8-core machine, gets a closed connection. The `aqt-health` CLI retries a read up to twice, two seconds apart.
 
 Run `deploy/verify.sh /srv/aqt-health` as root to check the setup end to end: cold reads through the socket, a replay that outlives its client, the exit afterwards, and probes across an exit. It takes about three idle windows plus ten cold starts. Its replay check locks `ingestion_records` for one idle window plus 30 seconds, so ingestion requests wait that long.
 
+#### From the always-on deploy
+
+An always-on deploy runs the app with `docker compose -f docker-compose.deploy.yml up -d` and keeps its data in the compose project's `aqt_health_pgdata` volume. install.sh takes the project name from `docker compose config` in the deploy directory. If you started the deploy with `-p` or with `COMPOSE_PROJECT_NAME` set in your shell, put that name in `.env` as `COMPOSE_PROJECT_NAME` first. Otherwise the units run under the directory's name and start on a new, empty volume.
+
+In the deploy directory, replace `docker-compose.deploy.yml` with this repo's version and set `AQT_HEALTH_API_TAG` to the new tag. Pull the image, remove the running app container so it releases the port, and install the units:
+
+```bash
+docker compose -f docker-compose.deploy.yml pull app
+docker compose -f docker-compose.deploy.yml rm -sf app
+deploy/install.sh /srv/aqt-health
+```
+
+PostgreSQL keeps running, and the first cold start recreates its container with the smaller settings on the same volume. Then set `cadenceMinutes` to 660 on each scheduled sync, as above.
+
 ### Always on
 
-To keep the app running instead, set `AQT_HEALTH_IDLE_EXIT_AFTER=` (empty) and `AQT_HEALTH_API_PORT=8080` in `.env`, then run:
+To keep the app running instead, first turn off the on-demand units if you installed them. Stopping `aqt-health.service` also stops the proxy, which still holds the port while the app runs:
+
+```bash
+systemctl disable --now aqt-health-proxy.socket aqt-health-wake.timer
+systemctl stop aqt-health.service
+```
+
+Then set `AQT_HEALTH_IDLE_EXIT_AFTER=` (empty) in `.env`, leave `AQT_HEALTH_APP_PORT` out of it, and run:
 
 ```bash
 docker compose -f docker-compose.deploy.yml up -d
 ```
 
-The API then listens on `127.0.0.1:8080`, so put a reverse proxy or Tailscale in front. The app service has `restart: "no"`, so on this path Docker neither restarts a crashed app nor starts it after a reboot. Change it to `restart: unless-stopped` if you run the app this way.
+The API then listens on `127.0.0.1:8080`, or on `AQT_HEALTH_API_PORT`, so put a reverse proxy or Tailscale in front. The app service has `restart: "no"`, so on this path Docker neither restarts a crashed app nor starts it after a reboot. Change it to `restart: unless-stopped` if you run the app this way.
 
 `docker-compose.yml` builds the image from source instead. Its app service also defaults to production mode, so it needs a production `.env` as well.
 
