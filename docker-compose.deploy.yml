@@ -3,10 +3,9 @@
 # and rollbacks are a tag edit.
 #
 # The systemd units in deploy/systemd start the app on the first request and
-# it exits when idle; see the README. To keep it running instead, set
-# AQT_HEALTH_IDLE_EXIT_AFTER to an empty value and run
-#
-#   docker compose -f docker-compose.deploy.yml up -d
+# it exits when idle; see the README. A plain `up -d` with this file starts an
+# app that exits after 10 idle minutes and stays down. To keep it running
+# instead, follow "Always on" in the README.
 services:
   postgres:
     # No host port: only the app reaches PostgreSQL, over the compose network.

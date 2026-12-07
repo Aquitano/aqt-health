@@ -26,7 +26,7 @@ deploy_dir=$(realpath "${1:?usage: deploy/install.sh [--user] <deploy-dir>}")
 setting() {
   local value=${!1:-}
   if [[ -z $value ]]; then
-    value=$(sed -n "s/^$1=//p" "$deploy_dir/.env" 2>/dev/null | tail -n 1)
+    value=$(sed -n "s/^$1=//p" "$deploy_dir/.env" 2>/dev/null | tail -n 1 | sed -E 's/[[:space:]]+#.*$//')
     if [[ $value == \"*\" || $value == \'*\' ]]; then value=${value:1:-1}; fi
   fi
   printf '%s' "${value:-$2}"

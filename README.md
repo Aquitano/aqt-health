@@ -125,7 +125,7 @@ The script fills in the deploy directory and ports, then enables the socket and 
 
 - `aqt-health-proxy.socket` listens on `127.0.0.1:8080`.
 - `aqt-health-proxy.service` forwards the socket to the app with `systemd-socket-proxyd`. It stops when the app stops, and the socket then waits for the next connection.
-- `aqt-health.service` runs the app with `docker compose run` on `127.0.0.1:8081` and counts as started once `GET /api/v2/admin/health` answers. It restarts the app 10 seconds after a failure. The app service has `restart: "no"`, so systemd is the only thing that restarts it. The app logs to the journal, so read them with `journalctl -u aqt-health`.
+- `aqt-health.service` runs the app with `docker compose run` on `127.0.0.1:8081` and counts as started once `GET /api/v2/admin/health` answers. Once the app has answered, a crash restarts it 10 seconds later. A crash before it answers, such as a bad `.env` value or a failing migration, retries only after the 300-second start timeout. The app service has `restart: "no"`, so systemd is the only thing that restarts it. The app logs to the journal, so read them with `journalctl -u aqt-health`.
 - `aqt-health-wake.timer` starts the app at 05:00 and 17:00. The scheduler's first pass at startup runs the scheduled syncs that are due, and the app exits again once they finish.
 
 A request, a sync job, a replay and a running scheduler or derived-rebuild pass each keep the app up while they run. Only a request answered with a status below 400 restarts the idle window, so a 401 or a 404 does not. `GET /api/v2/admin/health` does neither, so the readiness check and the Docker healthcheck cannot keep the app up.
@@ -135,6 +135,7 @@ Every connection to the socket starts the app, so keep the API off the public in
 A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. With the default 1440, a sync that runs at 05:00:20 comes due at 05:00:20 the next day, after that morning's wake, and waits until 17:00. Set `cadenceMinutes` to 660 on each account's scheduled sync, so each run comes due before the next wake. List a provider's accounts, then update each one:
 
 ```bash
+set -a; . ./.env; set +a
 curl -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" http://127.0.0.1:8080/api/v2/providers/withings/accounts
 curl -X PUT -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" -H 'Content-Type: application/json' \
   -d '{"cadenceMinutes":660}' \
@@ -156,10 +157,10 @@ In the deploy directory, replace `docker-compose.deploy.yml` with this repo's ve
 ```bash
 docker compose -f docker-compose.deploy.yml pull app
 docker compose -f docker-compose.deploy.yml rm -sf app
-deploy/install.sh /srv/aqt-health
+/path/to/aqt-health/deploy/install.sh /srv/aqt-health
 ```
 
-PostgreSQL keeps running, and the first cold start recreates its container with the smaller settings on the same volume. Then set `cadenceMinutes` to 660 on each scheduled sync, as above.
+Run `install.sh` and `verify.sh` from a checkout of this repo, or copy its `deploy/` folder to the server. PostgreSQL keeps running, and the first cold start recreates its container with the smaller settings on the same volume. Then set `cadenceMinutes` to 660 on each scheduled sync, as above.
 
 ### Always on
 
