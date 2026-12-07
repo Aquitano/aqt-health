@@ -159,12 +159,29 @@ function parseJson(text: string): unknown {
   }
 }
 
+const isDroppedConnection = (error: unknown) =>
+  error instanceof Error && "code" in error && (error.code === "ECONNRESET" || error.code === "ECONNREFUSED");
+
+// A socket-activated server stops its proxy up to 1.1s after the app exits when idle (measured
+// under load), and a request that lands in between is dropped. A retry after the gap starts the app.
+const RECONNECT_DELAY_MS = 2_000;
+
+async function fetchReconnecting(url: URL, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (!isDroppedConnection(error)) throw error;
+    await Bun.sleep(RECONNECT_DELAY_MS);
+    return fetch(url, init);
+  }
+}
+
 async function requestJson(config: Config, url: URL): Promise<Result<unknown>> {
   const networkError = (error: unknown) =>
     requestError("network_error", `Could not read ${url.pathname} from ${url.origin}: ${String(error)}`);
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchReconnecting(url, {
       headers: { authorization: `Bearer ${config.apiKey}`, accept: "application/json" },
       // A followed redirect would resend the API key to a path the OAuth check never saw.
       redirect: "manual",

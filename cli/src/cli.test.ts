@@ -73,6 +73,24 @@ const truncatingServer = Bun.listen({
 afterAll(() => truncatingServer.stop(true));
 const truncatingUrl = `http://127.0.0.1:${truncatingServer.port}`;
 
+let connectionsToDroppingServer = 0;
+const droppingServer = Bun.listen({
+  hostname: "127.0.0.1",
+  port: 0,
+  socket: {
+    open() {
+      connectionsToDroppingServer += 1;
+    },
+    data(socket) {
+      if (connectionsToDroppingServer > 1) {
+        socket.write('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 13\r\n\r\n{"steps":42}\n');
+      }
+      socket.end();
+    },
+  },
+});
+afterAll(() => droppingServer.stop(true));
+
 async function cliAt(baseUrl: string, ...argv: string[]) {
   let stdout = "";
   let stderr = "";
@@ -175,6 +193,14 @@ describe("get", () => {
 
     expect(exitCode).toBe(1);
     expect(error).toMatchObject({ error: { code: "network_error" } });
+  });
+
+  test("a connection dropped before any response is retried once", async () => {
+    const { exitCode, json } = await cliAt(`http://127.0.0.1:${droppingServer.port}`, "get", "steps/daily");
+
+    expect(exitCode).toBe(0);
+    expect(json).toEqual({ steps: 42 });
+    expect(connectionsToDroppingServer).toBe(2);
   });
 
   test("a redirect whose body is cut off is still reported as a redirect", async () => {
