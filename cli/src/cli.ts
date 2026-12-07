@@ -162,17 +162,19 @@ function parseJson(text: string): unknown {
 const isDroppedConnection = (error: unknown) =>
   error instanceof Error && "code" in error && (error.code === "ECONNRESET" || error.code === "ECONNREFUSED");
 
-// A socket-activated server stops its proxy up to 1.1s after the app exits when idle (measured
-// under load), and a request that lands in between is dropped. A retry after the gap starts the app.
+// A socket-activated server stops its proxy 0.2 to 1.5s after the app exits when idle (measured
+// under load), and a request that lands in between is dropped. Two retries 2s apart cover a gap of
+// up to 4s, and the first retry after the gap starts the app.
 const RECONNECT_DELAY_MS = 2_000;
+const RECONNECT_RETRIES = 2;
 
-async function fetchReconnecting(url: URL, init: RequestInit): Promise<Response> {
+async function fetchReconnecting(url: URL, init: RequestInit, retriesLeft = RECONNECT_RETRIES): Promise<Response> {
   try {
     return await fetch(url, init);
   } catch (error) {
-    if (!isDroppedConnection(error)) throw error;
+    if (retriesLeft === 0 || !isDroppedConnection(error)) throw error;
     await Bun.sleep(RECONNECT_DELAY_MS);
-    return fetch(url, init);
+    return fetchReconnecting(url, init, retriesLeft - 1);
   }
 }
 

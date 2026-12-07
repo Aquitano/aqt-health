@@ -82,7 +82,7 @@ const droppingServer = Bun.listen({
       connectionsToDroppingServer += 1;
     },
     data(socket) {
-      if (connectionsToDroppingServer > 1) {
+      if (connectionsToDroppingServer > 2) {
         socket.write('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 13\r\n\r\n{"steps":42}\n');
       }
       socket.end();
@@ -195,13 +195,13 @@ describe("get", () => {
     expect(error).toMatchObject({ error: { code: "network_error" } });
   });
 
-  test("a connection dropped before any response is retried once", async () => {
+  test("a connection dropped before any response is retried twice", async () => {
     const { exitCode, json } = await cliAt(`http://127.0.0.1:${droppingServer.port}`, "get", "steps/daily");
 
     expect(exitCode).toBe(0);
     expect(json).toEqual({ steps: 42 });
-    expect(connectionsToDroppingServer).toBe(2);
-  });
+    expect(connectionsToDroppingServer).toBe(3);
+  }, 10_000);
 
   test("a redirect whose body is cut off is still reported as a redirect", async () => {
     const { exitCode, error } = await cliAt(truncatingUrl, "get", "moved-dropped");
