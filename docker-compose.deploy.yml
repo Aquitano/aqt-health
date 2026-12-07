@@ -1,12 +1,18 @@
 # Runs the image published to GHCR; docker-compose.yml stays the local
 # build-from-source setup. Pin AQT_HEALTH_API_TAG to sha-<commit> so updates
-# and rollbacks are a tag edit plus `up -d`.
+# and rollbacks are a tag edit.
+#
+# The systemd units in deploy/systemd start the app on the first request and
+# it exits when idle; see the README. To keep it running instead, set
+# AQT_HEALTH_IDLE_EXIT_AFTER to an empty value and run
 #
 #   docker compose -f docker-compose.deploy.yml up -d
 services:
   postgres:
     # No host port: only the app reaches PostgreSQL, over the compose network.
     image: postgres:17
+    # Stays up while the app sleeps, so it is sized for one user and a pool of 4.
+    command: postgres -c shared_buffers=32MB -c max_connections=20
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-aqt_health}
       POSTGRES_USER: ${AQT_HEALTH_DB_USER:-aqt_health}
@@ -22,16 +28,16 @@ services:
 
   app:
     image: ghcr.io/aquitano/aqt-health-api:${AQT_HEALTH_API_TAG:-latest}
-    # Loopback only: reach it through a reverse proxy or Tailscale.
+    # Loopback only: the socket on 8080 forwards here while the app runs.
     ports:
-      - "127.0.0.1:${AQT_HEALTH_API_PORT:-8080}:8080"
+      - "127.0.0.1:${AQT_HEALTH_API_PORT:-8081}:8080"
     environment:
       AQT_HEALTH_ENV: ${AQT_HEALTH_ENV:-production}
       # Database name comes from POSTGRES_DB so the two cannot drift apart.
       AQT_HEALTH_JDBC_URL: "${AQT_HEALTH_JDBC_URL:-jdbc:postgresql://postgres:5432/${POSTGRES_DB:-aqt_health}}"
       AQT_HEALTH_DB_USER: ${AQT_HEALTH_DB_USER:-aqt_health}
       AQT_HEALTH_DB_PASSWORD: ${AQT_HEALTH_DB_PASSWORD}
-      AQT_HEALTH_DB_MAX_POOL_SIZE: ${AQT_HEALTH_DB_MAX_POOL_SIZE:-10}
+      AQT_HEALTH_DB_MAX_POOL_SIZE: ${AQT_HEALTH_DB_MAX_POOL_SIZE:-4}
       AQT_HEALTH_DB_IDLE_IN_TRANSACTION_TIMEOUT: ${AQT_HEALTH_DB_IDLE_IN_TRANSACTION_TIMEOUT:-1m}
       AQT_HEALTH_BOOTSTRAP_CLIENT_NAME: ${AQT_HEALTH_BOOTSTRAP_CLIENT_NAME:-}
       AQT_HEALTH_BOOTSTRAP_API_KEY: ${AQT_HEALTH_BOOTSTRAP_API_KEY:-}
@@ -45,6 +51,8 @@ services:
       AQT_HEALTH_WITHINGS_TOKEN_ENCRYPTION_KEY: ${AQT_HEALTH_WITHINGS_TOKEN_ENCRYPTION_KEY:-}
       AQT_HEALTH_INGESTION_MAX_BODY_BYTES: ${AQT_HEALTH_INGESTION_MAX_BODY_BYTES:-33554432}
       AQT_HEALTH_LOG_FORMAT: ${AQT_HEALTH_LOG_FORMAT:-json}
+      # `-` rather than `:-`, so an empty value turns idle exit off.
+      AQT_HEALTH_IDLE_EXIT_AFTER: ${AQT_HEALTH_IDLE_EXIT_AFTER-10m}
       # Metrics and logs go out over OTLP only when the endpoint is set.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
@@ -52,7 +60,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    restart: unless-stopped
+    # systemd starts and restarts the app; a Docker restart would undo an idle exit.
+    restart: "no"
     # Outlasts ktor.deployment.shutdownTimeout so in-flight requests can finish.
     stop_grace_period: 35s
 

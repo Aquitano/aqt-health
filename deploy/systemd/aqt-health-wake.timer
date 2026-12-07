@@ -1,0 +1,9 @@
+[Unit]
+Description=Wake aqt-health at 05:00 and 17:00
+
+[Timer]
+OnCalendar=*-*-* 05,17:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

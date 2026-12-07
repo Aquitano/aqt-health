@@ -1,0 +1,11 @@
+# A connection to this socket starts aqt-health-proxy.service, which starts the
+# app. The kernel holds the connection in the backlog until the proxy accepts
+# it, so a request during a cold start waits instead of being refused.
+[Unit]
+Description=aqt-health API socket
+
+[Socket]
+ListenStream=127.0.0.1:@PROXY_PORT@
+
+[Install]
+WantedBy=sockets.target
