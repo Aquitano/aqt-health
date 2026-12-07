@@ -27,7 +27,7 @@
                     <fieldName>stack_trace</fieldName>
                 </stackTrace>
             </providers>
-            <jsonGeneratorDecorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
+            <decorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
                 <path>accessToken</path>
                 <path>refreshToken</path>
                 <path>clientSecret</path>
@@ -40,7 +40,7 @@
                 <path>api_key</path>
                 <path>bootstrapApiKey</path>
                 <path>bootstrap_api_key</path>
-            </jsonGeneratorDecorator>
+            </decorator>
         </encoder>
     </appender>
 
