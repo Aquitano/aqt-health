@@ -8,8 +8,9 @@
 #   3. A replay started and abandoned by its client runs past the idle window and
 #      completes. The app then exits on its own with Result=success and
 #      NRestarts=0, and its container is gone.
-#   4. Health probes every 0.2s across an idle exit, counting the ones that fail.
-#      Health does not move the idle clock, so these probes cannot keep the app up.
+#   4. Health probes every 0.2s across an idle exit, counting the ones that fail
+#      and retrying each up to twice, 2s apart, like the CLI. Health does not
+#      move the idle clock, so these probes cannot keep the app up.
 #      An authenticated read would, and a loop of them never crosses an exit.
 #
 #   deploy/verify.sh [--user] <deploy-dir>
@@ -165,17 +166,22 @@ while ((SECONDS < deadline)); do
   if [[ $code != 200 ]]; then
     dropped=$((dropped + 1))
     log "probe $probes: HTTP $code, app unit $(unit ActiveState)"
-    sleep 2
-    retry=$(curl --max-time 60 -s -o /dev/null -w '%{http_code}' "$base/api/v2/admin/health" || true)
-    log "probe $probes retried after 2s like the CLI: HTTP $retry"
-    [[ $retry == 200 ]] && recovered=$((recovered + 1))
+    for retry in 1 2; do
+      sleep 2
+      code=$(curl --max-time 60 -s -o /dev/null -w '%{http_code}' "$base/api/v2/admin/health" || true)
+      log "probe $probes, retry $retry after 2s like the CLI: HTTP $code"
+      if [[ $code == 200 ]]; then
+        recovered=$((recovered + 1))
+        break
+      fi
+    done
   fi
   sleep 0.2
 done
 last_invocation=$(unit InvocationID)
-log "$probes probes, $dropped not 200, $recovered of those answered 200 on a retry after 2s"
+log "$probes probes, $dropped not 200, $recovered of those answered 200 within two retries"
 [[ $first_invocation != "$last_invocation" ]] || fail "the app did not exit during the probe loop"
-((recovered == dropped)) || fail "$((dropped - recovered)) probes failed again on a retry after 2s"
+((recovered == dropped)) || fail "$((dropped - recovered)) probes still failed after two retries 2s apart"
 
 if ((${#failures[@]})); then
   log "verify failed: ${#failures[@]} check(s)"
