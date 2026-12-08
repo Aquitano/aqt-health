@@ -1,5 +1,5 @@
 [versions]
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 ktor = "3.6.2"
 exposed = "1.6.1"
 flyway = "13.13.0"
@@ -15,7 +15,7 @@ testcontainers = "2.0.5"
 konsist = "0.18.1"
 ktlint = "1.8.0"
 # Compile-only: Konsist supplies its own Kotlin compiler at runtime.
-konsist-kotlin-compiler = "2.4.21"
+konsist-kotlin-compiler = "2.5.0"
 
 [libraries]
 koin-ktor = { module = "io.insert-koin:koin-ktor", version.ref = "koin" }
