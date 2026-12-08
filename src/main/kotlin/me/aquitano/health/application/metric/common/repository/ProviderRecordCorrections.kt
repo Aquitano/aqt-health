@@ -1,10 +1,13 @@
 package me.aquitano.health.application.metric.common.repository
 
 import me.aquitano.health.application.metric.common.MetricWrite
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
+import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.infrastructure.repositories.sameRecordIdentity
 import me.aquitano.health.infrastructure.repositories.scalarContext
 import me.aquitano.health.shared.normalizeProviderCode
+import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.time.Instant
 
@@ -22,6 +25,7 @@ data class PreparedMetricWrites(
     val googleStepRecordIds: Set<Int> = emptySet(),
     val googleStepDecisions: Map<Int, Boolean> = emptyMap(),
     val googleStepPriorities: Map<Int, Int> = emptyMap(),
+    val replacedScalars: List<ScalarSampleTouch> = emptyList(),
 )
 
 /**
@@ -37,8 +41,9 @@ class ProviderRecordCorrections {
         if (writes.isEmpty()) return PreparedMetricWrites(emptyList(), emptyList())
         val transaction = TransactionManager.current()
         // Acceptance metadata may be written even in a replay without a wipe. Acquire the raw-log
-        // write lock before the source lock, matching ingestion and wipe-replay lock order.
-        transaction.exec("LOCK TABLE ingestion_records IN ROW EXCLUSIVE MODE")
+        // write lock and the canonical scalar lock before the source lock, matching ingestion and
+        // wipe-replay lock order.
+        CanonicalScalarFlags.lock()
         transaction.exec("SELECT pg_advisory_xact_lock(384730, $sourceInstanceId)")
         val identified = writes.filter { it.record.providerRecordId != null }
         if (identified.isEmpty()) return PreparedMetricWrites(writes, emptyList())
@@ -113,6 +118,7 @@ class ProviderRecordCorrections {
         }
 
         val replacedSpans = mutableListOf<ReplacedRecordSpan>()
+        val replacedScalars = mutableListOf<ScalarSampleTouch>()
         identified
             .filter { it.ingestionRecordId in eligibleIds }
             .groupBy { it.record.recordType }
@@ -182,7 +188,16 @@ class ProviderRecordCorrections {
                     if (deleteIds.isNotEmpty()) {
                         // Reinsert through the normal writer. Child sleep stages and canonical step
                         // rows cascade, and a changed step ID invalidates prepared derived output.
-                        transaction.exec("DELETE FROM ${projection.table} WHERE id IN (${deleteIds.joinToString(",")})")
+                        val delete = "DELETE FROM ${projection.table} WHERE id IN (${deleteIds.joinToString(",")})"
+                        if (recordType == RecordTypes.SCALAR) {
+                            transaction.exec("$delete RETURNING metric_type, measured_at", explicitStatementType = StatementType.SELECT) { rows ->
+                                while (rows.next()) {
+                                    replacedScalars += ScalarSampleTouch(rows.getString("metric_type"), rows.getTimestamp("measured_at").toInstant())
+                                }
+                            }
+                        } else {
+                            transaction.exec(delete)
+                        }
                     }
                 }
             }
@@ -193,6 +208,7 @@ class ProviderRecordCorrections {
             googleStepIds,
             googleStepDecisions,
             googleStepPriorities,
+            replacedScalars,
         )
     }
 

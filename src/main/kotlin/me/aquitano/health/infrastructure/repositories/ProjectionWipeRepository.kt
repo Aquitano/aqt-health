@@ -1,5 +1,6 @@
 package me.aquitano.health.infrastructure.repositories
 
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.infrastructure.database.tables.ActivitySummariesTable
@@ -78,6 +79,7 @@ class ProjectionWipeRepository {
                             (measuredAt less end) and
                             (metricType inList ScalarMetricRegistry.metricTypes)
                     }
+                    CanonicalScalarFlags.refresh(ScalarMetricRegistry.metricTypes, dayStart, dayEnd)
                 }
 
                 else -> {}

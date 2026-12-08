@@ -4,6 +4,8 @@ import me.aquitano.health.application.metric.activity.repository.ActivitySummary
 import me.aquitano.health.application.metric.cardiovascular.repository.CardiovascularWriteRepository
 import me.aquitano.health.application.metric.common.repository.ProviderRecordCorrections
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
+import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.application.metric.scalar.ScalarSampleWrite
 import me.aquitano.health.application.metric.scalar.ScalarSampleWriteRepository
 import me.aquitano.health.application.metric.sleep.repository.SleepWriteRepository
@@ -127,16 +129,19 @@ class MetricWriteService(
             duplicateSkipped += stepWrites.size - insertedIds.size
         }
 
+        val touchedScalars = prepared.replacedScalars.toMutableList()
         if (scalarWrites.isNotEmpty()) {
-            val insertedTypes = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, scalarWrites, now)
-            // insertedTypes is the repository's in-memory dedup decision and is authoritative for
+            val inserted = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, scalarWrites, now)
+            inserted.mapTo(touchedScalars) { ScalarSampleTouch(it.record.value.metricType, it.record.measuredAt) }
+            // inserted is the repository's in-memory dedup decision and is authoritative for
             // these counts: created = rows that passed dedup, duplicateSkipped = the rest. The
             // insert's ignore=true can additionally drop a concurrent writer's row after the
             // pre-check; that rare case is counted as created here because a multi-row statement
             // can't distinguish inserted from conflict-ignored rows without an extra round trip.
-            created += MetricCreatedCounts(insertedTypes.groupingBy { it }.eachCount())
-            duplicateSkipped += scalarWrites.size - insertedTypes.size
+            created += MetricCreatedCounts(inserted.groupingBy { it.record.value.metricType }.eachCount())
+            duplicateSkipped += scalarWrites.size - inserted.size
         }
+        if (touchedScalars.isNotEmpty()) CanonicalScalarFlags.refreshAround(touchedScalars)
 
         corrections.recordGoogleStepDecisions(googleStepDecisions, prepared.googleStepPriorities)
         return MetricWriteResult(
