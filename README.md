@@ -111,7 +111,7 @@ On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a direc
 
 ### On demand
 
-The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. A cold start took 6 to 18 seconds on a busy 8-core machine. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
+The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. With the image's AOT cache, a cold read through the socket took a median of 3.2 seconds on a busy 8-core machine. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
 
 The host needs systemd, Docker with the compose plugin, and curl. The units use curl to wait for the app to answer and to wake it on a timer.
 
