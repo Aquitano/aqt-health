@@ -154,6 +154,14 @@ An always-on deploy runs the app with `docker compose -f docker-compose.deploy.y
 
 In the deploy directory, replace `docker-compose.deploy.yml` with this repo's version and set `AQT_HEALTH_API_TAG` to the new tag. Pull the image, remove the running app container so it releases the port, and install the units:
 
+Back up the database first. The first start runs the new migrations on the live volume:
+
+```bash
+docker compose -f docker-compose.deploy.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > aqt-health-$(date +%F).dump
+```
+
+Then pull, release the port and install:
+
 ```bash
 docker compose -f docker-compose.deploy.yml pull app
 docker compose -f docker-compose.deploy.yml rm -sf app
