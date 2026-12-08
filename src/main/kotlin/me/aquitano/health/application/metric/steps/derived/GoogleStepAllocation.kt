@@ -39,7 +39,7 @@ internal fun resolveGoogleStepSpans(
             if (previous.isBefore(at) && active.isNotEmpty()) {
                 val winner = active.last()
                 val last = result.lastOrNull()
-                if (last?.sample === winner && last.endAt == previous) {
+                if (last != null && last.sample === winner && last.endAt == previous) {
                     result[result.lastIndex] = last.copy(endAt = at)
                 } else {
                     result += StepAllocationSpan(winner, previous, at)
