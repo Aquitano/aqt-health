@@ -7,9 +7,9 @@
 # app that exits after 10 idle minutes and stays down. To keep it running
 # instead, follow "Always on" in the README.
 #
-# The fixed project name keeps the volume aqt-health_aqt_health_pgdata, whatever
-# the deploy directory is called.
-name: aqt-health
+# The project name keeps the volume aqt-health-deploy_aqt_health_pgdata whatever
+# the deploy directory is called, and apart from a local checkout's stack.
+name: aqt-health-deploy
 
 services:
   postgres:

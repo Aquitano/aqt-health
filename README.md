@@ -107,7 +107,7 @@ The SDK URL-decodes header values, so write a `+` in the base64 credential as `%
 
 When a push to `main` changes the backend, CI publishes `ghcr.io/aquitano/aqt-health-api` with the tags `latest` and `sha-<short-commit>`. The package is public, so the server needs no registry login.
 
-On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout. The deploy file runs in production mode, logs JSON and passes the `OTEL_*` variables through. It refuses to start without `AQT_HEALTH_DB_PASSWORD` or without `AQT_HEALTH_API_TAG`, which names a `sha-<short-commit>` tag. `POSTGRES_DB` names the database for both containers. The compose project is always `aqt-health`, so the data lives in the `aqt-health_aqt_health_pgdata` volume whatever the directory is called.
+On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout. The deploy file runs in production mode, logs JSON and passes the `OTEL_*` variables through. It refuses to start without `AQT_HEALTH_DB_PASSWORD` or without `AQT_HEALTH_API_TAG`, which names a `sha-<short-commit>` tag. `POSTGRES_DB` names the database for both containers. The compose project defaults to `aqt-health-deploy`, so the data lives in the `aqt-health-deploy_aqt_health_pgdata` volume whatever the directory is called. Setting `COMPOSE_PROJECT_NAME` or passing `-p` overrides that.
 
 ### On demand
 
@@ -135,9 +135,9 @@ Every connection to the socket starts the app, so keep the API off the public in
 A scheduled sync sets its next run to the time it ran plus `cadenceMinutes`. The app stays up for the idle window after a wake and checks for due syncs every minute, so with the default 1440 a sync that comes due a few seconds after the wake still runs, about a minute later each day. Once that drift passes the idle window, the sync waits for the next wake. Set `cadenceMinutes` to 660 on each account's scheduled sync, so each run comes due before the next wake and syncs run at every wake. List a provider's accounts, then update each one:
 
 ```bash
-set -a; . ./.env; set +a
-curl -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" http://127.0.0.1:8080/api/v2/providers/withings/accounts
-curl -X PUT -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" -H 'Content-Type: application/json' \
+key=$(sed -n 's/^AQT_HEALTH_BOOTSTRAP_API_KEY=//p' .env)
+curl -H "Authorization: Bearer $key" http://127.0.0.1:8080/api/v2/providers/withings/accounts
+curl -X PUT -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
   -d '{"cadenceMinutes":660}' \
   http://127.0.0.1:8080/api/v2/providers/withings/accounts/<providerInstanceId>/scheduled-sync
 ```
@@ -165,8 +165,8 @@ Run `deploy/verify.sh /srv/aqt-health` as root to check the setup end to end: co
 6. Read through the socket. The first cold start runs every migration on the empty database, which takes a few seconds:
 
    ```bash
-   set -a; . ./.env; set +a
-   curl -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" http://127.0.0.1:8080/api/v2/providers
+   key=$(sed -n 's/^AQT_HEALTH_BOOTSTRAP_API_KEY=//p' .env)
+   curl -H "Authorization: Bearer $key" http://127.0.0.1:8080/api/v2/providers
    ```
 
 7. Run `deploy/verify.sh /srv/aqt-health` as root while the database is still empty, so its replay check locks nothing that matters. Later runs take `--skip-replay`.
@@ -188,17 +188,20 @@ docker compose -f docker-compose.deploy.yml pull app
 systemctl stop aqt-health.service
 ```
 
-A start that does not answer within 300 seconds fails, and a migration that rewrites a large table can take that long. For such a release, run the new image once by hand after stopping the unit. It migrates, then exits after the idle window:
+A start that does not answer within 300 seconds fails, and a migration that rewrites a large table can take that long. For such a release, run the new image once by hand. Stop the socket and the wake timer first, so no request or wake starts a second app that waits on the migration. The app migrates, then exits after the idle window:
 
 ```bash
+systemctl stop aqt-health-proxy.socket aqt-health-wake.timer aqt-health.service
 docker compose -f docker-compose.deploy.yml run --rm -e AQT_HEALTH_IDLE_EXIT_AFTER=2m app
+systemctl start aqt-health-proxy.socket aqt-health-wake.timer
 ```
 
-To roll back a release that added no migration, set the old tag again and stop the app. If it added one, the old code was not written for the new schema, so also replace the database with the backup before the old tag starts:
+To roll back a release that added no migration, set the old tag again and stop the app. If it added one, the old code was not written for the new schema, so also replace the database with the backup before the old tag starts. Stop the socket and the timer here too, since an app that starts during the restore holds connections that make `dropdb` fail:
 
 ```bash
-systemctl stop aqt-health.service
+systemctl stop aqt-health-proxy.socket aqt-health-wake.timer aqt-health.service
 docker compose -f docker-compose.deploy.yml exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB" && pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < aqt-health-<date>.dump
+systemctl start aqt-health-proxy.socket aqt-health-wake.timer
 ```
 
 ### Always on

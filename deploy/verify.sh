@@ -36,7 +36,11 @@ while [[ ${1:-} == --* ]]; do
   esac
   shift
 done
-deploy_dir=$(realpath "${1:?usage: deploy/verify.sh [--user] [--skip-replay] <deploy-dir>}")
+(($# == 1)) || {
+  echo "usage: deploy/verify.sh [--user] [--skip-replay] <deploy-dir>" >&2
+  exit 2
+}
+deploy_dir=$(realpath "$1")
 cd "$deploy_dir"
 
 # Like compose's ${NAME-default}: the environment wins over .env, and only an
