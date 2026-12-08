@@ -1,11 +1,16 @@
 # Runs the image published to GHCR; docker-compose.yml stays the local
-# build-from-source setup. Pin AQT_HEALTH_API_TAG to sha-<commit> so updates
-# and rollbacks are a tag edit.
+# build-from-source setup. AQT_HEALTH_API_TAG must name a published
+# sha-<short-commit> tag, so the image that runs is always the one in .env.
 #
 # The systemd units in deploy/systemd start the app on the first request and
 # it exits when idle; see the README. A plain `up -d` with this file starts an
 # app that exits after 10 idle minutes and stays down. To keep it running
 # instead, follow "Always on" in the README.
+#
+# The fixed project name keeps the volume aqt-health_aqt_health_pgdata, whatever
+# the deploy directory is called.
+name: aqt-health
+
 services:
   postgres:
     # No host port: only the app reaches PostgreSQL, over the compose network.
@@ -26,7 +31,7 @@ services:
       retries: 5
 
   app:
-    image: ghcr.io/aquitano/aqt-health-api:${AQT_HEALTH_API_TAG:-latest}
+    image: ghcr.io/aquitano/aqt-health-api:${AQT_HEALTH_API_TAG:?set AQT_HEALTH_API_TAG to a sha- tag in .env}
     # Loopback only: reach it through a reverse proxy or Tailscale. On demand,
     # aqt-health.service sets AQT_HEALTH_APP_PORT, and the socket on
     # AQT_HEALTH_API_PORT forwards there while the app runs.
