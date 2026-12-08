@@ -107,7 +107,7 @@ The SDK URL-decodes header values, so write a `+` in the base64 credential as `%
 
 When a push to `main` changes the backend, CI publishes `ghcr.io/aquitano/aqt-health-api` with the tags `latest` and `sha-<short-commit>`. The package is public, so the server needs no registry login.
 
-On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout. Set `AQT_HEALTH_API_TAG` to a `sha-<short-commit>` tag, so an update is a tag edit and a rollback is the same edit back. The deploy file runs in production mode, logs JSON, refuses to start without `AQT_HEALTH_DB_PASSWORD` and passes the `OTEL_*` variables through. `POSTGRES_DB` names the database for both containers.
+On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a directory outside any checkout. The deploy file runs in production mode, logs JSON and passes the `OTEL_*` variables through. It refuses to start without `AQT_HEALTH_DB_PASSWORD` or without `AQT_HEALTH_API_TAG`, which names a `sha-<short-commit>` tag. `POSTGRES_DB` names the database for both containers. The compose project is always `aqt-health`, so the data lives in the `aqt-health_aqt_health_pgdata` volume whatever the directory is called.
 
 ### On demand
 
@@ -148,27 +148,58 @@ A request that lands between the app's exit and the proxy stopping, a gap of 0.2
 
 Run `deploy/verify.sh /srv/aqt-health` as root to check the setup end to end: cold reads through the socket, a replay that outlives its client, the exit afterwards, and probes across an exit. It takes about three idle windows plus ten cold starts. Its replay check locks `ingestion_records` for one idle window plus 30 seconds, so ingestion requests wait that long.
 
-#### From the always-on deploy
+#### First install
 
-An always-on deploy runs the app with `docker compose -f docker-compose.deploy.yml up -d` and keeps its data in the compose project's `aqt_health_pgdata` volume. install.sh takes the project name from `docker compose config` in the deploy directory. If you started the deploy with `-p` or with `COMPOSE_PROJECT_NAME` set in your shell, put that name in `.env` as `COMPOSE_PROJECT_NAME` first. Otherwise the units run under the directory's name and start on a new, empty volume.
+1. Merge to `main` and wait for the "Build API image" workflow. Take the `sha-<short-commit>` tag of the merge commit and check that it exists with `docker manifest inspect ghcr.io/aquitano/aqt-health-api:sha-<short-commit>`.
+2. On the server, check for Docker with the compose plugin, curl and `/usr/lib/systemd/systemd-socket-proxyd`.
+3. Create `/srv/aqt-health`, copy `docker-compose.deploy.yml` into it, and copy `.env.example` to `.env`. Fill in every value of the top block and set `AQT_HEALTH_API_TAG`. `openssl rand -base64 48` makes a key long enough for the API key and both token encryption keys. PostgreSQL reads `POSTGRES_DB`, `AQT_HEALTH_DB_USER` and `AQT_HEALTH_DB_PASSWORD` only when it creates the volume, so changing them later breaks the login.
+4. Pull the images and start PostgreSQL:
 
-In the deploy directory, replace `docker-compose.deploy.yml` with this repo's version and set `AQT_HEALTH_API_TAG` to the new tag. Pull the image, remove the running app container so it releases the port, and install the units:
+   ```bash
+   cd /srv/aqt-health
+   docker compose -f docker-compose.deploy.yml pull
+   docker compose -f docker-compose.deploy.yml up -d postgres
+   ```
 
-Back up the database first. The first start runs the new migrations on the live volume:
+5. Copy this repo's `deploy/` folder to the server and run `deploy/install.sh /srv/aqt-health` as root.
+6. Read through the socket. The first cold start runs every migration on the empty database, which takes a few seconds:
+
+   ```bash
+   set -a; . ./.env; set +a
+   curl -H "Authorization: Bearer $AQT_HEALTH_BOOTSTRAP_API_KEY" http://127.0.0.1:8080/api/v2/providers
+   ```
+
+7. Run `deploy/verify.sh /srv/aqt-health` as root while the database is still empty, so its replay check locks nothing that matters. Later runs take `--skip-replay`.
+8. Point the public reverse proxy at the two OAuth callbacks only, register those URLs with Google and Withings, and connect each account as described under [Providers](#providers).
+9. Set `cadenceMinutes` to 660 on each scheduled sync, as above.
+
+#### Updates and rollback
+
+Migrations run on every start and only go forward. Back up the database before each update:
 
 ```bash
 docker compose -f docker-compose.deploy.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > aqt-health-$(date +%F).dump
 ```
 
-Then pull, release the port and install:
+Then set `AQT_HEALTH_API_TAG` to the new tag, pull the app image and stop the running app. The next request or wake starts the new image, and it migrates the database before it answers:
 
 ```bash
 docker compose -f docker-compose.deploy.yml pull app
-docker compose -f docker-compose.deploy.yml rm -sf app
-/path/to/aqt-health/deploy/install.sh /srv/aqt-health
+systemctl stop aqt-health.service
 ```
 
-Run `install.sh` and `verify.sh` from a checkout of this repo, or copy its `deploy/` folder to the server. PostgreSQL keeps running, and the first cold start recreates its container with the smaller settings on the same volume. Then set `cadenceMinutes` to 660 on each scheduled sync, as above.
+A start that does not answer within 300 seconds fails, and a migration that rewrites a large table can take that long. For such a release, run the new image once by hand after stopping the unit. It migrates, then exits after the idle window:
+
+```bash
+docker compose -f docker-compose.deploy.yml run --rm -e AQT_HEALTH_IDLE_EXIT_AFTER=2m app
+```
+
+To roll back a release that added no migration, set the old tag again and stop the app. If it added one, the old code was not written for the new schema, so also replace the database with the backup before the old tag starts:
+
+```bash
+systemctl stop aqt-health.service
+docker compose -f docker-compose.deploy.yml exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB" && pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < aqt-health-<date>.dump
+```
 
 ### Always on
 
