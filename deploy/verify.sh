@@ -13,21 +13,30 @@
 #      move the idle clock, so these probes cannot keep the app up.
 #      An authenticated read would, and a loop of them never crosses an exit.
 #
-#   deploy/verify.sh [--user] <deploy-dir>
+#   deploy/verify.sh [--user] [--skip-replay] <deploy-dir>
 #
 # It reads AQT_HEALTH_BOOTSTRAP_API_KEY, AQT_HEALTH_IDLE_EXIT_AFTER,
 # AQT_HEALTH_API_PORT, AQT_HEALTH_DB_USER and POSTGRES_DB from the environment,
 # else from <deploy-dir>/.env, and takes about three idle windows plus ten cold
 # starts. Check 3 replays yesterday's projections and holds the replay open with
 # a lock on ingestion_records, so ingestion requests wait until the lock ends.
+# --skip-replay leaves check 3 out, for a deploy that is already taking data.
 set -euo pipefail
 
 mode=system
-if [[ ${1:-} == --user ]]; then
-  mode=user
+replay=yes
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+  --user) mode=user ;;
+  --skip-replay) replay=no ;;
+  *)
+    echo "unknown option $1" >&2
+    exit 2
+    ;;
+  esac
   shift
-fi
-deploy_dir=$(realpath "${1:?usage: deploy/verify.sh [--user] <deploy-dir>}")
+done
+deploy_dir=$(realpath "${1:?usage: deploy/verify.sh [--user] [--skip-replay] <deploy-dir>}")
 cd "$deploy_dir"
 
 # Like compose's ${NAME-default}: the environment wins over .env, and only an
@@ -121,35 +130,39 @@ for run in $(seq 1 10); do
   [[ $code == 200 ]] || fail "cold read $run returned HTTP $code"
 done
 
-log "check 3: an abandoned replay keeps the app up until it completes"
-stop_app
-hold_seconds=$((idle_seconds + 30))
-sql "BEGIN; LOCK TABLE ingestion_records IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep($hold_seconds); COMMIT;" >/dev/null &
-lock_session=$!
-lock_held() {
-  [[ $(sql "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'ingestion_records' AND l.mode = 'AccessExclusiveLock' AND l.granted") == 1 ]]
-}
-wait_for 30 lock_held || fail "could not lock ingestion_records"
-yesterday=$(date -u -d yesterday +%F)
-job_id=$(curl --max-time 60 -sS -X POST -H "Authorization: Bearer $api_key" -H 'Content-Type: application/json' \
-  -d "{\"scope\":\"projections\",\"fromDate\":\"$yesterday\",\"toDate\":\"$yesterday\"}" \
-  "$base/api/v2/admin/replay" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')
-invocation=$(unit InvocationID)
-log "replay $job_id started by a client that has now gone, app invocation $invocation"
-job_finished() { [[ $(sql "SELECT status FROM replay_jobs WHERE id = '$job_id'") =~ ^(completed|failed)$ ]]; }
-wait_for $((hold_seconds + 60)) job_finished || fail "replay $job_id did not finish"
-wait "$lock_session" || true
-log "replay row: $(sql "SELECT status, created_at, finished_at, round(extract(epoch FROM finished_at - created_at)) || 's' FROM replay_jobs WHERE id = '$job_id'")"
-job_seconds=$(sql "SELECT round(extract(epoch FROM finished_at - created_at)) FROM replay_jobs WHERE id = '$job_id'")
-((job_seconds > idle_seconds)) || fail "replay ran ${job_seconds}s, not past the ${idle_seconds}s idle window"
-[[ $(sql "SELECT status FROM replay_jobs WHERE id = '$job_id'") == completed ]] || fail "replay $job_id did not complete"
-[[ $(unit InvocationID) == "$invocation" ]] || fail "the app restarted while the replay ran"
-wait_for $((idle_seconds + 60)) app_unit_down || fail "the app did not exit within the idle window after the replay"
-log "app unit $(unit ActiveState): Result=$(unit Result) NRestarts=$(unit NRestarts) ExecMainStatus=$(unit ExecMainStatus)"
-[[ $(unit Result) == success ]] || fail "app unit Result=$(unit Result)"
-[[ $(unit NRestarts) == 0 ]] || fail "app unit NRestarts=$(unit NRestarts)"
-wait_for 30 no_app_container || fail "the app container is still there after the idle exit"
-log "app containers after the idle exit: $(app_containers | wc -l)"
+if [[ $replay == yes ]]; then
+  log "check 3: an abandoned replay keeps the app up until it completes"
+  stop_app
+  hold_seconds=$((idle_seconds + 30))
+  sql "BEGIN; LOCK TABLE ingestion_records IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep($hold_seconds); COMMIT;" >/dev/null &
+  lock_session=$!
+  lock_held() {
+    [[ $(sql "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'ingestion_records' AND l.mode = 'AccessExclusiveLock' AND l.granted") == 1 ]]
+  }
+  wait_for 30 lock_held || fail "could not lock ingestion_records"
+  yesterday=$(date -u -d yesterday +%F)
+  job_id=$(curl --max-time 60 -sS -X POST -H "Authorization: Bearer $api_key" -H 'Content-Type: application/json' \
+    -d "{\"scope\":\"projections\",\"fromDate\":\"$yesterday\",\"toDate\":\"$yesterday\"}" \
+    "$base/api/v2/admin/replay" | sed -n 's/.*"jobId":"\([^"]*\)".*/\1/p')
+  invocation=$(unit InvocationID)
+  log "replay $job_id started by a client that has now gone, app invocation $invocation"
+  job_finished() { [[ $(sql "SELECT status FROM replay_jobs WHERE id = '$job_id'") =~ ^(completed|failed)$ ]]; }
+  wait_for $((hold_seconds + 60)) job_finished || fail "replay $job_id did not finish"
+  wait "$lock_session" || true
+  log "replay row: $(sql "SELECT status, created_at, finished_at, round(extract(epoch FROM finished_at - created_at)) || 's' FROM replay_jobs WHERE id = '$job_id'")"
+  job_seconds=$(sql "SELECT round(extract(epoch FROM finished_at - created_at)) FROM replay_jobs WHERE id = '$job_id'")
+  ((job_seconds > idle_seconds)) || fail "replay ran ${job_seconds}s, not past the ${idle_seconds}s idle window"
+  [[ $(sql "SELECT status FROM replay_jobs WHERE id = '$job_id'") == completed ]] || fail "replay $job_id did not complete"
+  [[ $(unit InvocationID) == "$invocation" ]] || fail "the app restarted while the replay ran"
+  wait_for $((idle_seconds + 60)) app_unit_down || fail "the app did not exit within the idle window after the replay"
+  log "app unit $(unit ActiveState): Result=$(unit Result) NRestarts=$(unit NRestarts) ExecMainStatus=$(unit ExecMainStatus)"
+  [[ $(unit Result) == success ]] || fail "app unit Result=$(unit Result)"
+  [[ $(unit NRestarts) == 0 ]] || fail "app unit NRestarts=$(unit NRestarts)"
+  wait_for 30 no_app_container || fail "the app container is still there after the idle exit"
+  log "app containers after the idle exit: $(app_containers | wc -l)"
+else
+  log "check 3: skipped"
+fi
 
 log "check 4: health probes every 0.2s across an idle exit"
 stop_app
