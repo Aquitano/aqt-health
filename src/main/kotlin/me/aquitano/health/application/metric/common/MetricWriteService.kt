@@ -44,12 +44,15 @@ class MetricWriteService(
      * Writes a whole batch, bulk-inserting scalar and step samples in chunked multi-row statements
      * instead of one round trip per sample. The other structural records (sleep, summaries, ...)
      * keep the per-record path because they are low-volume and need per-record skip semantics.
+     * With [refreshCanonical] false the caller must pass the result's touchedScalars to
+     * CanonicalScalarFlags.refreshAround in the same transaction.
      */
     fun writeAll(
         provider: String,
         sourceInstanceId: Int,
         writes: List<MetricWrite>,
         now: Instant,
+        refreshCanonical: Boolean = true,
     ): MetricWriteResult {
         val prepared = corrections.prepare(provider, sourceInstanceId, writes)
         var created = MetricCreatedCounts()
@@ -141,13 +144,14 @@ class MetricWriteService(
             created += MetricCreatedCounts(inserted.groupingBy { it.record.value.metricType }.eachCount())
             duplicateSkipped += scalarWrites.size - inserted.size
         }
-        if (touchedScalars.isNotEmpty()) CanonicalScalarFlags.refreshAround(touchedScalars)
+        if (refreshCanonical) CanonicalScalarFlags.refreshAround(touchedScalars)
 
         corrections.recordGoogleStepDecisions(googleStepDecisions, prepared.googleStepPriorities)
         return MetricWriteResult(
             created = created,
             duplicateSkipped = duplicateSkipped,
             affectedStepDates = affectedStepDates,
+            touchedScalars = touchedScalars,
         )
     }
 }
@@ -156,4 +160,5 @@ data class MetricWriteResult(
     val created: MetricCreatedCounts = MetricCreatedCounts(),
     val duplicateSkipped: Int = 0,
     val affectedStepDates: Set<LocalDate> = emptySet(),
+    val touchedScalars: List<ScalarSampleTouch> = emptyList(),
 )

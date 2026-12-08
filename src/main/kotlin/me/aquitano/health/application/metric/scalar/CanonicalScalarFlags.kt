@@ -10,10 +10,11 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.time.Duration
 import java.time.Instant
 
-/** A stored scalar sample's metric type and time, which bound the canonical flags its write or delete can change. */
+/** Scalar samples of one metric type written or deleted between [from] and [to], which bound the canonical flags the change can affect. */
 data class ScalarSampleTouch(
     val metricType: String,
-    val measuredAt: Instant,
+    val from: Instant,
+    val to: Instant = from,
 )
 
 /**
@@ -36,33 +37,28 @@ object CanonicalScalarFlags {
         transaction.exec("SELECT pg_advisory_xact_lock($LOCK_CLASS, 0)")
     }
 
-    /** Refreshes the flags around [touched] samples, one time range per metric type. */
-    fun refreshAround(touched: Collection<ScalarSampleTouch>) {
-        touched.groupBy({ it.metricType }, { it.measuredAt }).forEach { (metricType, times) ->
-            refresh(setOf(metricType), times.min(), times.max())
-        }
-    }
-
     /**
-     * Refreshes every flag a change to [metricTypes] samples between [lo] and [hi] can affect:
-     * whole 30-second bins, widened by [ECHO_REACH] for body measurements. Idempotent, so the
-     * order of refreshes does not matter.
+     * Refreshes every flag the [touched] changes can affect: their whole 30-second bins, widened by
+     * [ECHO_REACH] for body measurements. Windows of one metric type merge only when they lie
+     * within [MERGE_GAP], so a batch that also corrects a months-old sample does not re-evaluate
+     * every sample in between. Idempotent, so the order of refreshes does not matter.
      */
-    fun refresh(
-        metricTypes: Set<String>,
-        lo: Instant,
-        hi: Instant,
-    ) {
+    fun refreshAround(touched: Collection<ScalarSampleTouch>) {
+        if (touched.isEmpty()) return
         lock()
-        metricTypes.groupBy(::reachOf).forEach { (reach, types) ->
-            flip(
-                "s.metric_type IN (${types.joinToString(",") { "?" }}) AND s.measured_at >= ? AND s.measured_at < ?",
-                types.map { TextColumnType() to it } +
+        touched.groupBy { it.metricType }.forEach { (metricType, touches) ->
+            val reach = reachOf(metricType)
+            val windows = touches.map { Window(binStart(it.from) - reach, binStart(it.to) + BIN + reach) }
+            merged(windows).forEach { window ->
+                flip(
+                    "s.metric_type = ? AND s.measured_at >= ? AND s.measured_at < ?",
                     listOf(
-                        timestampType to (binStart(lo) - reach).toDbTimestamp(),
-                        timestampType to (binStart(hi) + BIN + reach).toDbTimestamp(),
+                        TextColumnType() to metricType,
+                        timestampType to window.start.toDbTimestamp(),
+                        timestampType to window.end.toDbTimestamp(),
                     ),
-            )
+                )
+            }
         }
     }
 
@@ -89,6 +85,25 @@ object CanonicalScalarFlags {
         )
     }
 
+    /** Samples measured from [start] up to, not including, [end]. */
+    private data class Window(
+        val start: Instant,
+        val end: Instant,
+    )
+
+    private fun merged(windows: List<Window>): List<Window> {
+        val result = mutableListOf<Window>()
+        windows.sortedBy { it.start }.forEach { window ->
+            val last = result.lastOrNull()
+            if (last != null && window.start <= last.end + MERGE_GAP) {
+                result[result.lastIndex] = last.copy(end = maxOf(last.end, window.end))
+            } else {
+                result += window
+            }
+        }
+        return result
+    }
+
     private fun reachOf(metricType: String): Duration = if (ScalarMetricRegistry.find(metricType)?.family == MetricFamilies.BODY_MEASUREMENT) ECHO_REACH else Duration.ZERO
 
     private fun binStart(instant: Instant): Instant = Instant.ofEpochSecond(Math.floorDiv(instant.epochSecond, BIN.seconds) * BIN.seconds)
@@ -99,6 +114,9 @@ object CanonicalScalarFlags {
 
     /** How far scalar_canonical_rule looks for a time-zone-shifted body measurement echo. */
     private val ECHO_REACH = Duration.ofHours(14)
+
+    /** Re-evaluating an hour of samples costs less than another UPDATE round trip. */
+    private val MERGE_GAP = Duration.ofHours(1)
 
     private const val LOCK_CLASS = 384731
 }
