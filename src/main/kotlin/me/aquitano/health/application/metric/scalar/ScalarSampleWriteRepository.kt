@@ -18,7 +18,7 @@ data class ScalarSampleWrite(
 
 class ScalarSampleWriteRepository {
     /**
-     * Returns one metric type per value actually inserted (duplicates are skipped).
+     * Returns the writes actually inserted (duplicates are skipped).
      * Duplicates are detected before inserting (conflict-ignored rows can't be told apart from
      * inserted ones in a multi-row statement), against two keys that mirror the DB unique indexes:
      *  - rows that carry a provider record id -> scalar_samples_provider_record_uq
@@ -30,7 +30,7 @@ class ScalarSampleWriteRepository {
         sourceInstanceId: Int,
         writes: List<ScalarSampleWrite>,
         now: Instant,
-    ): List<String> {
+    ): List<ScalarSampleWrite> {
         val seenKeys = existingKeys(sourceInstanceId, writes)
         val toInsert = writes.filter { write -> seenKeys.add(write.uniqueKey()) }
         toInsert.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
@@ -51,7 +51,7 @@ class ScalarSampleWriteRepository {
                 this[ScalarSamplesTable.createdAt] = now.toDbTimestamp()
             }
         }
-        return toInsert.map { it.record.value.metricType }
+        return toInsert
     }
 
     private fun existingKeys(

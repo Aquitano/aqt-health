@@ -1,23 +1,27 @@
 package me.aquitano.health.application
 
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.domain.MetricFamilies
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.infrastructure.database.tables.MetricCatalogTable
 import me.aquitano.health.infrastructure.database.tables.ProviderRanksTable
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.upsert
 
 /**
  * Source of truth for metric_catalog and provider_ranks is Kotlin: the migration seeds them
  * once, and this bootstrap re-upserts on every startup so adding a scalar metric or changing
- * a provider rank is a registry/policy edit plus restart — no migration.
+ * a provider rank is a registry/policy edit plus restart — no migration. A changed rank or
+ * metric family changes which scalar samples are canonical, so it recomputes their flags.
  */
 class MetricCatalogBootstrap(
     private val database: Database,
 ) {
     fun run() {
         transaction(db = database) {
+            val rankingChanged = familyChanged() || rankChanged()
             ScalarMetricRegistry.descriptors.forEach { descriptor ->
                 MetricCatalogTable.upsert(MetricCatalogTable.metricType) {
                     it[metricType] = descriptor.metricType
@@ -37,6 +41,24 @@ class MetricCatalogBootstrap(
                     }
                 }
             }
+            if (rankingChanged) CanonicalScalarFlags.refreshAll()
+        }
+    }
+
+    // A metric type missing from the catalog is new and has no samples yet, so only a changed
+    // family counts. A missing rank row counts, because that unranked provider may have samples.
+    private fun familyChanged(): Boolean {
+        val stored = MetricCatalogTable.selectAll().associate { it[MetricCatalogTable.metricType] to it[MetricCatalogTable.family] }
+        return ScalarMetricRegistry.descriptors.any { descriptor -> stored[descriptor.metricType].let { it != null && it != descriptor.family } }
+    }
+
+    private fun rankChanged(): Boolean {
+        val stored =
+            ProviderRanksTable.selectAll().associate {
+                (it[ProviderRanksTable.family] to it[ProviderRanksTable.providerCode]) to it[ProviderRanksTable.rank]
+            }
+        return providerRanks.any { (family, providers) ->
+            providers.withIndex().any { (rank, providerCode) -> stored[family to providerCode] != rank }
         }
     }
 

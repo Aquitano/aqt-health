@@ -12,6 +12,7 @@ import me.aquitano.health.api.dto.ReplayJobStatusResponse
 import me.aquitano.health.api.dto.ReplayRequest
 import me.aquitano.health.application.metric.common.MetricWrite
 import me.aquitano.health.application.metric.common.MetricWriteService
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.domain.ConflictException
 import me.aquitano.health.domain.NotFoundException
 import me.aquitano.health.domain.RecordTypes
@@ -262,14 +263,20 @@ class ReplayService(
                         return@suspendDbTransaction null
                     }
                 }
-                if (plan.scope.includesProjections && plan.wipe) {
-                    projectionWipeRepository.wipeDay(
-                        day = day,
-                        dayStart = dayStart,
-                        dayEnd = dayEnd,
-                        recordTypes = plan.replayedRecordTypes,
-                    )
-                }
+                val wipedScalars =
+                    if (plan.scope.includesProjections && plan.wipe) {
+                        projectionWipeRepository.wipeDay(
+                            day = day,
+                            dayStart = dayStart,
+                            dayEnd = dayEnd,
+                            recordTypes = plan.replayedRecordTypes,
+                        )
+                    } else {
+                        emptyList()
+                    }
+                // A wiped day refreshes canonical flags once after every source has written,
+                // instead of once for the wipe and again for each source.
+                val deferRefresh = wipedScalars.isNotEmpty()
                 val writeResults =
                     writesBySource.map { (sourceId, entries) ->
                         metricWriteService
@@ -278,12 +285,14 @@ class ReplayService(
                                 sourceInstanceId = sourceId,
                                 writes = entries.map { it.second },
                                 now = now,
+                                refreshCanonical = !deferRefresh,
                             ).also { writeResult ->
                                 if (plan.scope.includesDerived && writeResult.affectedStepDates.isNotEmpty()) {
                                     affectedBySource.getOrPut(sourceId) { linkedSetOf() }.addAll(writeResult.affectedStepDates)
                                 }
                             }
                     }
+                if (deferRefresh) CanonicalScalarFlags.refreshAround(wipedScalars + writeResults.flatMap { it.touchedScalars })
 
                 val rebuildRequests =
                     affectedBySource.map { (sourceInstanceId, dates) ->

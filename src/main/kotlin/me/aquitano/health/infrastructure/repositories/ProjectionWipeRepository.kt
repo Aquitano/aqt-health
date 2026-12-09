@@ -1,5 +1,6 @@
 package me.aquitano.health.infrastructure.repositories
 
+import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.infrastructure.database.tables.ActivitySummariesTable
@@ -31,9 +32,10 @@ class ProjectionWipeRepository {
         dayStart: Instant,
         dayEnd: Instant,
         recordTypes: Set<String>,
-    ) {
+    ): List<ScalarSampleTouch> {
         val start = dayStart.toDbTimestamp()
         val end = dayEnd.toDbTimestamp()
+        val wipedScalars = mutableListOf<ScalarSampleTouch>()
         recordTypes.forEach { recordType ->
             when (recordType) {
                 RecordTypes.STEP_INTERVAL -> {
@@ -78,10 +80,12 @@ class ProjectionWipeRepository {
                             (measuredAt less end) and
                             (metricType inList ScalarMetricRegistry.metricTypes)
                     }
+                    ScalarMetricRegistry.metricTypes.mapTo(wipedScalars) { ScalarSampleTouch(it, dayStart, dayEnd) }
                 }
 
                 else -> {}
             }
         }
+        return wipedScalars
     }
 }

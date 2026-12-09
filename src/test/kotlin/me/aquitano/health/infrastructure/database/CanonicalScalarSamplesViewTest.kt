@@ -1,9 +1,13 @@
 package me.aquitano.health.infrastructure.database
 
+import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
+import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.infrastructure.config.DatabaseConfig
 import me.aquitano.health.test.PostgresIntegrationTest
 import me.aquitano.health.test.PostgresTestDatabase
 import me.aquitano.health.test.execute
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -101,8 +105,9 @@ class CanonicalScalarSamplesViewTest : PostgresIntegrationTest() {
     private inner class Fixture {
         val config: DatabaseConfig = PostgresTestDatabase.config()
 
+        val database = openDatabase(config)
+
         init {
-            openDatabase(config)
             config.execute(
                 """
                 INSERT INTO sources (id, code, created_at)
@@ -135,6 +140,7 @@ class CanonicalScalarSamplesViewTest : PostgresIntegrationTest() {
                         '2026-04-19T10:00:00Z')
                 """.trimIndent(),
             )
+            transaction(database) { CanonicalScalarFlags.refreshAround(listOf(ScalarSampleTouch(metricType, Instant.parse(measuredAt)))) }
         }
 
         fun canonicalValues(metricType: String): List<Double> {
