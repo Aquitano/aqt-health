@@ -201,7 +201,7 @@ class ReplayService(
     private suspend fun planDays(plan: ReplayPlan): List<LocalDate> {
         val bounds =
             suspendDbTransaction(db = database) {
-                ingestionRepository.replayDateBounds(plan.recordTypes)
+                ingestionRepository.replayDateBounds(plan.replayedRecordTypes)
             } ?: return emptyList()
         val firstDay = maxOf(bounds.first.utcDate(), plan.fromDate ?: bounds.first.utcDate())
         val lastDay = minOf(bounds.second.utcDate(), plan.toDate ?: bounds.second.utcDate())
@@ -232,7 +232,7 @@ class ReplayService(
 
         val rows =
             suspendDbTransaction(db = database) {
-                ingestionRepository.listRecordsForReplay(dayStart, dayEnd, plan.recordTypes)
+                ingestionRepository.listRecordsForReplay(dayStart, dayEnd, plan.replayedRecordTypes)
             }
         val prepared =
             if (plan.scope.includesProjections) {
@@ -258,7 +258,7 @@ class ReplayService(
                     // conflicting lock first waits for commits and prevents new writes during wipe.
                     exec("LOCK TABLE ingestion_records IN SHARE ROW EXCLUSIVE MODE")
                     val recordIds = rows.mapTo(hashSetOf()) { it.id }
-                    if (ingestionRepository.recordIdsForReplay(dayStart, dayEnd, plan.recordTypes) != recordIds) {
+                    if (ingestionRepository.recordIdsForReplay(dayStart, dayEnd, plan.replayedRecordTypes) != recordIds) {
                         return@suspendDbTransaction null
                     }
                 }
@@ -267,7 +267,7 @@ class ReplayService(
                         day = day,
                         dayStart = dayStart,
                         dayEnd = dayEnd,
-                        recordTypes = plan.recordTypes ?: replayableRecordTypes,
+                        recordTypes = plan.replayedRecordTypes,
                     )
                 }
                 val writeResults =
@@ -418,7 +418,10 @@ private data class ReplayPlan(
     val fromDate: LocalDate?,
     val toDate: LocalDate?,
     val wipe: Boolean,
-)
+) {
+    // An explicit type list lets the per-day record query use the (record_type, record_start_at) index.
+    val replayedRecordTypes: Set<String> get() = recordTypes ?: replayableRecordTypes
+}
 
 private data class DayReplayResult(
     val recordsReplayed: Int,

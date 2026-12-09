@@ -209,22 +209,31 @@ class IngestionRepository {
         batchId: Int,
         records: List<NewIngestionRecord>,
         now: Instant,
-    ): List<IngestionRecordRef> =
-        records.chunked(INSERT_CHUNK_SIZE).flatMap { chunk ->
-            val rows =
-                IngestionRecordsTable.batchInsert(chunk) { (record, normalizedJson) ->
-                    this[IngestionRecordsTable.batchId] = batchId
-                    this[IngestionRecordsTable.recordType] = record.recordType
-                    this[IngestionRecordsTable.providerRecordId] = record.providerRecordId
-                    this[IngestionRecordsTable.normalizedRecordJson] = normalizedJson
-                    this[IngestionRecordsTable.recordStartAt] = record.recordStartAt?.toDbTimestamp()
-                    this[IngestionRecordsTable.recordEndAt] = record.recordEndAt?.toDbTimestamp()
-                    this[IngestionRecordsTable.createdAt] = now.toDbTimestamp()
-                }
-            chunk.zip(rows) { inserted, row ->
-                IngestionRecordRef(id = row[IngestionRecordsTable.id].value, record = inserted.record)
+    ): List<IngestionRecordRef> {
+        val refs = records.zip(reserveRecordIds(records.size))
+        refs.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
+            IngestionRecordsTable.batchInsert(chunk, useMultiRowValues = true, shouldReturnGeneratedValues = false) { (inserted, id) ->
+                this[IngestionRecordsTable.id] = id
+                this[IngestionRecordsTable.batchId] = batchId
+                this[IngestionRecordsTable.recordType] = inserted.record.recordType
+                this[IngestionRecordsTable.providerRecordId] = inserted.record.providerRecordId
+                this[IngestionRecordsTable.normalizedRecordJson] = inserted.normalizedJson
+                this[IngestionRecordsTable.recordStartAt] = inserted.record.recordStartAt?.toDbTimestamp()
+                this[IngestionRecordsTable.recordEndAt] = inserted.record.recordEndAt?.toDbTimestamp()
+                this[IngestionRecordsTable.createdAt] = now.toDbTimestamp()
             }
         }
+        return refs.map { (inserted, id) -> IngestionRecordRef(id = id, record = inserted.record) }
+    }
+
+    // Reserving ids up front lets the insert skip RETURNING, which would send every row's jsonb back.
+    // ORDER BY keeps them ascending in record order, since the highest id marks a record's newest version.
+    private fun reserveRecordIds(count: Int): List<Int> {
+        if (count == 0) return emptyList()
+        val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count) ORDER BY 1"
+        val ids = TransactionManager.current().exec(sql) { rows -> buildList(count) { while (rows.next()) add(rows.getInt(1)) } }
+        return requireNotNull(ids)
+    }
 
     fun markProcessed(
         batchId: Int,
@@ -370,18 +379,13 @@ class IngestionRepository {
      * Bounds of record_start_at across processed batches, used to plan replay day items.
      * Records without a record_start_at are not replayable by date and are excluded.
      */
-    fun replayDateBounds(recordTypes: Set<String>?): Pair<Instant, Instant>? {
+    fun replayDateBounds(recordTypes: Set<String>): Pair<Instant, Instant>? {
         val minStart = IngestionRecordsTable.recordStartAt.min()
         val maxStart = IngestionRecordsTable.recordStartAt.max()
-        val conditions =
-            listOfNotNull(
-                IngestionBatchesTable.status eq BatchStatus.Processed,
-                recordTypes?.let { IngestionRecordsTable.recordType inList it },
-            )
         return IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
             .select(minStart, maxStart)
-            .where(combineConditions(conditions))
+            .where { (IngestionBatchesTable.status eq BatchStatus.Processed) and (IngestionRecordsTable.recordType inList recordTypes) }
             .firstOrNull()
             ?.let { row ->
                 val min = row[minStart]?.toInstant() ?: return null
@@ -394,7 +398,7 @@ class IngestionRepository {
     fun listRecordsForReplay(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
+        recordTypes: Set<String>,
     ): List<ReplayRecordRow> =
         IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
@@ -428,7 +432,7 @@ class IngestionRepository {
     fun recordIdsForReplay(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
+        recordTypes: Set<String>,
     ): Set<Int> =
         IngestionRecordsTable
             .innerJoin(IngestionBatchesTable)
@@ -439,17 +443,12 @@ class IngestionRepository {
     private fun replayConditions(
         dayStart: Instant,
         dayEnd: Instant,
-        recordTypes: Set<String>?,
-    ): Op<Boolean> {
-        val conditions =
-            listOfNotNull(
-                IngestionBatchesTable.status eq BatchStatus.Processed,
-                IngestionRecordsTable.recordStartAt greaterEq dayStart.toDbTimestamp(),
-                IngestionRecordsTable.recordStartAt less dayEnd.toDbTimestamp(),
-                recordTypes?.let { IngestionRecordsTable.recordType inList it },
-            )
-        return combineConditions(conditions)
-    }
+        recordTypes: Set<String>,
+    ): Op<Boolean> =
+        (IngestionBatchesTable.status eq BatchStatus.Processed) and
+            (IngestionRecordsTable.recordType inList recordTypes) and
+            (IngestionRecordsTable.recordStartAt greaterEq dayStart.toDbTimestamp()) and
+            (IngestionRecordsTable.recordStartAt less dayEnd.toDbTimestamp())
 
     private fun recordCounts(batchIds: List<Int>): Map<Int, Int> {
         if (batchIds.isEmpty()) return emptyMap()

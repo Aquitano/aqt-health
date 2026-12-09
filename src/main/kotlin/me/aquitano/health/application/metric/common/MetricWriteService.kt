@@ -7,6 +7,7 @@ import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRe
 import me.aquitano.health.application.metric.scalar.ScalarSampleWrite
 import me.aquitano.health.application.metric.scalar.ScalarSampleWriteRepository
 import me.aquitano.health.application.metric.sleep.repository.SleepWriteRepository
+import me.aquitano.health.application.metric.steps.repository.StepSampleWrite
 import me.aquitano.health.application.metric.steps.repository.StepWriteRepository
 import me.aquitano.health.application.stepRebuildDates
 import me.aquitano.health.domain.ActivitySummaryRecord
@@ -38,9 +39,9 @@ class MetricWriteService(
     private val corrections = ProviderRecordCorrections()
 
     /**
-     * Writes a whole batch, bulk-inserting scalar samples in chunked multi-row statements
-     * instead of one round trip per sample. Structural records (sleep, steps, ...) keep the
-     * per-record path because they are low-volume and need per-record skip semantics.
+     * Writes a whole batch, bulk-inserting scalar and step samples in chunked multi-row statements
+     * instead of one round trip per sample. The other structural records (sleep, summaries, ...)
+     * keep the per-record path because they are low-volume and need per-record skip semantics.
      */
     fun writeAll(
         provider: String,
@@ -54,6 +55,7 @@ class MetricWriteService(
         val affectedStepDates =
             prepared.replacedSpans.flatMapTo(linkedSetOf()) { stepRebuildDates(it.recordType, it.startAt, it.endAt) }
         val scalarWrites = mutableListOf<ScalarSampleWrite>()
+        val stepWrites = mutableListOf<StepSampleWrite>()
         val googleStepDecisions = prepared.googleStepDecisions.toMutableMap()
 
         prepared.writes.forEach { (ingestionRecordId, record) ->
@@ -65,16 +67,8 @@ class MetricWriteService(
                     }
 
                     is StepIntervalRecord -> {
-                        MetricCreatedCounts.of(StructuralMetricKinds.STEP_SAMPLES to 1).takeIf {
-                            stepWriteRepository.insertStepSample(
-                                provider,
-                                sourceInstanceId,
-                                ingestionRecordId,
-                                record,
-                                now,
-                                preserveAcceptance = ingestionRecordId in prepared.acceptedGoogleStepIds,
-                            )
-                        }
+                        stepWrites += StepSampleWrite(ingestionRecordId, record)
+                        return@forEach
                     }
 
                     is SleepSessionRecord -> {
@@ -110,16 +104,27 @@ class MetricWriteService(
                         }
                     }
                 }
-            if (ingestionRecordId in prepared.googleStepRecordIds) {
-                googleStepDecisions[ingestionRecordId] =
-                    ingestionRecordId in prepared.acceptedGoogleStepIds || inserted != null
-            }
             if (inserted == null) {
                 duplicateSkipped++
                 return@forEach
             }
             created += inserted
-            record.recordStartAt?.let { affectedStepDates += stepRebuildDates(record.recordType, it, record.recordEndAt) }
+        }
+
+        if (stepWrites.isNotEmpty()) {
+            val insertedIds =
+                stepWriteRepository.insertStepSamples(provider, sourceInstanceId, stepWrites, now, prepared.acceptedGoogleStepIds)
+            stepWrites.forEach { (ingestionRecordId, record) ->
+                if (ingestionRecordId in prepared.googleStepRecordIds) {
+                    googleStepDecisions[ingestionRecordId] =
+                        ingestionRecordId in prepared.acceptedGoogleStepIds || ingestionRecordId in insertedIds
+                }
+                if (ingestionRecordId in insertedIds) {
+                    affectedStepDates += stepRebuildDates(record.recordType, record.startAt, record.endAt)
+                }
+            }
+            if (insertedIds.isNotEmpty()) created += MetricCreatedCounts.of(StructuralMetricKinds.STEP_SAMPLES to insertedIds.size)
+            duplicateSkipped += stepWrites.size - insertedIds.size
         }
 
         if (scalarWrites.isNotEmpty()) {
