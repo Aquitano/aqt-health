@@ -50,6 +50,7 @@ import me.aquitano.health.infrastructure.repositories.ScheduledSyncRepository
 import me.aquitano.health.infrastructure.repositories.SupportRepository
 import me.aquitano.health.infrastructure.security.ApiKeyHasher
 import me.aquitano.health.shared.AppJson
+import me.aquitano.health.shared.Workload
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.koin.core.module.dsl.bind
 import org.koin.core.module.dsl.singleOf
@@ -67,6 +68,7 @@ fun coreModule(
 ) = module {
     single<Database> { database }
     single { Clock.systemUTC() }
+    single { Workload(get()) }
     singleOf(::ApiKeyHasher)
     singleOf(::SupportRepository)
     singleOf(::MetricCatalogBootstrap)
@@ -126,6 +128,7 @@ fun ingestionModule() =
                 repository = get(),
                 derivedRebuildExecutor = get(),
                 clock = get(),
+                workload = get(),
             )
         }
 
@@ -242,6 +245,7 @@ fun providersModule(config: AppConfig) =
                 workflowService = get(),
                 repository = get(),
                 clock = get(),
+                scope = get<Workload>().scope,
             )
         }
         singleOf(::ScheduledProviderSyncService)
@@ -249,6 +253,7 @@ fun providersModule(config: AppConfig) =
             ScheduledProviderSyncScheduler(
                 service = get(),
                 clock = get(),
+                workload = get(),
             )
         }
     }
@@ -271,6 +276,7 @@ fun adminReplayModule() =
                 replayJobRepository = get(),
                 projectionWipeRepository = get(),
                 clock = get(),
+                scope = get<Workload>().scope,
             )
         }
     }

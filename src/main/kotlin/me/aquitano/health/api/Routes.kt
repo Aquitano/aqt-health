@@ -24,6 +24,8 @@ import org.koin.ktor.ext.inject
 import java.time.Clock
 import kotlin.reflect.typeOf
 
+internal const val HEALTH_PATH = "/api/v2/admin/health"
+
 fun Application.configureRoutes(appConfig: AppConfig) {
     val clock by inject<Clock>()
     val ingestionService by inject<IngestionService>()
@@ -51,7 +53,7 @@ fun Application.configureRoutes(appConfig: AppConfig) {
             }
         }
 
-        get("/api/v2/admin/health") {
+        get(HEALTH_PATH) {
             call.respond(
                 HealthResponse(
                     status = "ok",

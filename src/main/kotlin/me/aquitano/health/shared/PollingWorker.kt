@@ -15,12 +15,13 @@ import java.time.Duration
 /**
  * Single background poll loop: runs [tick] every [interval] until stopped. A failing tick is
  * logged as [failureEvent] and swallowed so one bad pass cannot end the loop; cancellation is
- * rethrown so shutdown still stops it.
+ * rethrown so shutdown still stops it. Each tick holds [workload] busy while it runs.
  */
 class PollingWorker(
     private val logger: KLogger,
     private val failureEvent: String,
     private val interval: Duration,
+    private val workload: Workload,
     private val tick: suspend () -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -32,7 +33,7 @@ class PollingWorker(
             scope.launch {
                 while (isActive) {
                     try {
-                        tick()
+                        workload.hold(tick)
                     } catch (exception: CancellationException) {
                         throw exception
                     } catch (exception: Exception) {

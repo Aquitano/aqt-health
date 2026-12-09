@@ -1,0 +1,27 @@
+# Runs the app container in the foreground. The unit becomes active once the
+# health endpoint answers, and only then does aqt-health-proxy.service start
+# and accept the waiting connections. The app exits with 0 when idle.
+[Unit]
+Description=aqt-health API
+After=docker.service
+
+[Service]
+WorkingDirectory=@DEPLOY_DIR@
+Environment=AQT_HEALTH_APP_PORT=@APP_PORT@
+# docker compose run exits on SIGTERM and leaves the container running, so the
+# container gets a fixed name that ExecStop stops and ExecStartPre clears.
+# systemd skips ExecStop after a start timeout, so ExecStopPost clears it too.
+ExecStartPre=-/usr/bin/docker rm --force @CONTAINER@
+ExecStart=/usr/bin/docker compose -f docker-compose.deploy.yml run --rm --service-ports --name @CONTAINER@ app
+# Retries for longer than TimeoutStartSec, so that timeout alone bounds a start:
+# the image pull, the PostgreSQL health wait, JVM start and migrations.
+ExecStartPost=/usr/bin/curl --retry 300 --retry-delay 1 --retry-all-errors -fsS -o /dev/null http://127.0.0.1:@APP_PORT@/api/v2/admin/health
+# After an idle exit the main process and its container are already gone.
+ExecStop=-/bin/sh -c '[ -z "$$MAINPID" ] || exec /usr/bin/docker stop @CONTAINER@'
+ExecStopPost=-/usr/bin/docker rm --force @CONTAINER@
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=10s
+# A stop ends with the container's 143 from docker stop, or with 130 when
+# systemd's SIGTERM reaches docker compose before it has returned that code.
+SuccessExitStatus=130 143

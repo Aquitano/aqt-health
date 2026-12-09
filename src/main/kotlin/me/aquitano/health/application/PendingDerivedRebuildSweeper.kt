@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import me.aquitano.health.infrastructure.logging.*
 import me.aquitano.health.infrastructure.repositories.PendingDerivedRebuildRepository
 import me.aquitano.health.shared.PollingWorker
+import me.aquitano.health.shared.Workload
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -35,12 +36,14 @@ class PendingDerivedRebuildSweeper(
     private val derivedRebuildExecutor: DerivedRebuildExecutor,
     private val clock: Clock,
     pollInterval: Duration = Duration.ofMinutes(1),
+    workload: Workload = Workload(clock),
 ) {
     private val worker =
         PollingWorker(
             logger = sweeperLogger,
             failureEvent = "pending_derived_rebuild_sweep_failed",
             interval = pollInterval,
+            workload = workload,
         ) {
             sweep(clock.instant())
         }

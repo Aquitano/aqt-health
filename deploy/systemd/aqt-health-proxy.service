@@ -1,0 +1,9 @@
+# Forwards the socket to the app container. BindsTo stops the proxy when the app
+# exits, and the socket then waits for the next connection.
+[Unit]
+Description=aqt-health API proxy
+BindsTo=aqt-health.service
+After=aqt-health.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:@APP_PORT@
