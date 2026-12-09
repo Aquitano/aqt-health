@@ -138,6 +138,25 @@ class WithingsOAuthClientTest {
         }
 
     @Test
+    fun malformedTokenResponseFailsWithoutEchoingTokens() =
+        runBlocking {
+            val client =
+                client {
+                    respondJson("""{"status": 0, "body": {"access_token": "leaked-access", "refresh_token": "leaked-ref""")
+                }
+            val adapter = WithingsSyncAdapter(client, WithingsNormalizer())
+
+            val error =
+                assertFailsWith<WithingsHttpException> {
+                    client.refreshToken("existing-refresh", now)
+                }
+
+            assertEquals("withings_token_request_failed", error.code)
+            assertFalse(generateSequence<Throwable>(error) { it.cause }.any { "leaked" in it.message.orEmpty() })
+            assertFalse(adapter.isInvalidRefreshToken(error))
+        }
+
+    @Test
     fun missingAccessTokenMapsToExplicitError() =
         runBlocking {
             val client =

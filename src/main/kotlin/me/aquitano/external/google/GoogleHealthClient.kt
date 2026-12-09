@@ -110,7 +110,13 @@ class KtorGoogleHealthOAuthClient(
                 oauthError = oauthError,
             )
         }
-        val body = AppJson.parseToJsonElement(text).jsonObject
+        // The parse error is dropped, not set as the cause: its message quotes the response, tokens included.
+        val body =
+            runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrNull()
+                ?: throw GoogleHealthHttpException(
+                    "google_health_token_exchange_failed",
+                    "Google OAuth token response was not a JSON object",
+                )
         val accessToken =
             body.stringOrNull("access_token")
                 ?: throw GoogleHealthHttpException(
