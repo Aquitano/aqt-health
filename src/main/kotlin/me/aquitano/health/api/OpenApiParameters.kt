@@ -99,6 +99,25 @@ private fun Operation.Builder.scalarListQueryParameters() {
     }
 }
 
+internal fun Operation.Builder.exerciseQueryParameters(summary: Boolean) {
+    if (summary) {
+        instantRangeParameters("Inclusive workout start timestamp.", "Exclusive workout start timestamp.")
+        providerFilterParameters()
+    } else {
+        readQueryParameters()
+    }
+    parameters {
+        query("exercise") {
+            description = "Case-insensitive substring of an exercise title."
+            schema = stringSchema(example = "bench press")
+        }
+        query("exerciseTemplateId") {
+            description = "Match the exact exercise template, even if the title changed."
+            schema = stringSchema(example = "79D0BB3A")
+        }
+    }
+}
+
 internal fun Operation.Builder.scalarSummaryQueryParameters() {
     metricTypePathParameter()
     instantRangeParameters(

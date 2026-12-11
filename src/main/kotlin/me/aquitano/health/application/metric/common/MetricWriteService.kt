@@ -4,6 +4,7 @@ import me.aquitano.health.application.metric.activity.repository.ActivitySummary
 import me.aquitano.health.application.metric.cardiovascular.repository.CardiovascularWriteRepository
 import me.aquitano.health.application.metric.common.repository.ProviderRecordCorrections
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
 import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.application.metric.scalar.ScalarSampleWrite
@@ -15,8 +16,10 @@ import me.aquitano.health.application.stepRebuildDates
 import me.aquitano.health.domain.ActivitySummaryRecord
 import me.aquitano.health.domain.BloodPressureRecord
 import me.aquitano.health.domain.DailyMetricRecord
+import me.aquitano.health.domain.DetailedRecord
 import me.aquitano.health.domain.HealthRecord
 import me.aquitano.health.domain.MetricCreatedCounts
+import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarSampleRecord
 import me.aquitano.health.domain.SleepSessionRecord
 import me.aquitano.health.domain.SleepSummaryRecord
@@ -37,6 +40,7 @@ class MetricWriteService(
     private val cardiovascularWriteRepository: CardiovascularWriteRepository,
     private val scalarSampleWriteRepository: ScalarSampleWriteRepository,
     private val dailyMetricWriteRepository: DailyMetricWriteRepository,
+    private val detailsRepository: RecordDetailsRepository,
 ) {
     private val corrections = ProviderRecordCorrections()
 
@@ -61,11 +65,18 @@ class MetricWriteService(
             prepared.replacedSpans.flatMapTo(linkedSetOf()) { stepRebuildDates(it.recordType, it.startAt, it.endAt) }
         val scalarWrites = mutableListOf<ScalarSampleWrite>()
         val stepWrites = mutableListOf<StepSampleWrite>()
+        val details = mutableListOf<Pair<Int, DetailedRecord>>()
         val googleStepDecisions = prepared.googleStepDecisions.toMutableMap()
 
         prepared.writes.forEach { (ingestionRecordId, record) ->
             val inserted =
                 when (record) {
+                    is DetailedRecord -> {
+                        if (!record.deleted) details += ingestionRecordId to record
+                        record.samples.mapTo(scalarWrites) { ScalarSampleWrite(ingestionRecordId, it) }
+                        return@forEach
+                    }
+
                     is ScalarSampleRecord -> {
                         scalarWrites += ScalarSampleWrite(ingestionRecordId, record)
                         return@forEach
@@ -114,6 +125,17 @@ class MetricWriteService(
                 return@forEach
             }
             created += inserted
+        }
+
+        if (details.isNotEmpty()) {
+            detailsRepository.insert(sourceInstanceId, details)
+            created +=
+                MetricCreatedCounts(
+                    details
+                        .groupingBy { (_, record) ->
+                            if (record.recordType == RecordTypes.WORKOUT) StructuralMetricKinds.WORKOUTS else StructuralMetricKinds.DATA_POINTS
+                        }.eachCount(),
+                )
         }
 
         if (stepWrites.isNotEmpty()) {

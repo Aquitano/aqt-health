@@ -16,6 +16,7 @@ import me.aquitano.health.application.metric.cardiovascular.CardiovascularQueryS
 import me.aquitano.health.application.metric.common.QueryParamSpecs
 import me.aquitano.health.application.metric.daily.DailyMetricQueryService
 import me.aquitano.health.application.metric.dashboard.DashboardQueryService
+import me.aquitano.health.application.metric.details.RecordDetailsQueryService
 import me.aquitano.health.application.metric.scalar.ScalarMetricQueryService
 import me.aquitano.health.application.metric.sleep.SleepQueryService
 import me.aquitano.health.application.metric.steps.StepQueryService
@@ -36,6 +37,55 @@ internal fun Route.readRoutes() {
     val cardiovascularQueryService by application.inject<CardiovascularQueryService>()
     val dashboardQueryService by application.inject<DashboardQueryService>()
     val trendQueryService by application.inject<TrendQueryService>()
+    val details by application.inject<RecordDetailsQueryService>()
+
+    get("/api/v2/workouts") {
+        call.respondRead { params -> details.workouts(params) }
+    }.describe {
+        operationId = "listWorkouts"
+        tag("Read")
+        summary = "List workouts with exercises, sets, reps and weights"
+        description =
+            "Filters by session start. Each source reports its own sessions. Exercise filters return whole matching workouts. Volume sums nonnegative weightKg times reps, including warmups, where both are logged. Use latest=true for the last session."
+        exerciseQueryParameters(summary = false)
+        errorResponses()
+    }
+    get("/api/v2/workouts/exercises") {
+        call.respondRead { params -> details.exerciseSummaries(params) }
+    }.describe {
+        operationId = "summarizeExercises"
+        tag("Read")
+        summary = "Summarize logged sets by exercise, template and source"
+        description =
+            "Returns workout, set and rep counts, heaviest logged weight and total volume. Includes warmups. Negative assistance weights count toward sets and reps only."
+        exerciseQueryParameters(summary = true)
+        errorResponses()
+    }
+    get("/api/v2/data-points/catalog") {
+        call.respondRead { details.catalog() }
+    }.describe {
+        operationId = "listDataPointCoverage"
+        tag("Read")
+        summary = "List stored data point types, sources, counts and time ranges"
+        errorResponses()
+    }
+    get("/api/v2/data-points") {
+        call.respondRead { params -> details.dataPoints(params) }
+    }.describe {
+        operationId = "listDataPoints"
+        tag("Read")
+        summary = "Read detailed provider data by type"
+        description = "Returns the latest version of each provider record with its original fields and units. See /data-points/catalog for types with data."
+        readQueryParameters()
+        parameters {
+            query("dataType") {
+                required = true
+                description = "One data type from the data point catalog."
+                schema = stringSchema(example = "nutrition-log")
+            }
+        }
+        errorResponses()
+    }
 
     get("/api/v2/metrics") {
         call.respond<MetricTypeCatalogResponse>(scalarMetricQueryService.catalog())

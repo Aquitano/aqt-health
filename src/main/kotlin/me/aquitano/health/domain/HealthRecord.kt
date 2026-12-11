@@ -11,6 +11,17 @@ sealed interface HealthRecord {
     val recordEndAt: Instant?
 }
 
+/** Search fields for records whose complete contents stay in the ingestion log. */
+data class DetailedRecord(
+    override val providerRecordId: String,
+    override val recordType: String,
+    override val recordStartAt: Instant,
+    override val recordEndAt: Instant?,
+    val dataType: String,
+    val deleted: Boolean = false,
+    val samples: List<ScalarSampleRecord> = emptyList(),
+) : HealthRecord
+
 data class StepIntervalRecord(
     override val providerRecordId: String?,
     val startAt: Instant,

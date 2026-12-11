@@ -67,6 +67,9 @@ class GoogleHealthNormalizer {
             is DailyMetric -> copy(providerRecordId = id)
             is BloodPressure -> copy(providerRecordId = id)
             is ScalarSample -> copy(providerRecordId = id)
+            is Workout -> copy(providerRecordId = id)
+            is WorkoutDeletion -> copy(providerRecordId = id)
+            is DataPoint -> copy(providerRecordId = id)
         }
 
     private fun normalizeDataPoint(

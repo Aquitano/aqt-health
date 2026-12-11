@@ -4,14 +4,21 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import me.aquitano.health.api.dto.ActivitySummary
+import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.IngestionBatchRequest
+import me.aquitano.health.api.dto.IngestionRecord
 import me.aquitano.health.api.dto.ReplayJobStatusResponse
 import me.aquitano.health.api.dto.ReplayRequest
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.api.dto.SleepSession
 import me.aquitano.health.api.dto.StepInterval
+import me.aquitano.health.api.dto.Workout
+import me.aquitano.health.api.dto.WorkoutDeletion
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ReplayJobStatus
 import me.aquitano.health.domain.ReplayScope
@@ -39,6 +46,57 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
+    @Test
+    fun correctingAnAndroidSeriesReplacesAllSamplesEvenAcrossReplayDays() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = Instant.parse("2026-04-19T23:59:50Z")
+            val end = start.plusSeconds(60).toString()
+
+            suspend fun ingest(vararg seconds: Long) {
+                val data =
+                    buildJsonObject {
+                        putJsonArray("heart_rate_record_series_table") {
+                            seconds.forEach {
+                                addJsonObject {
+                                    put("epoch_millis", start.plusSeconds(it).toEpochMilli())
+                                    put("beats_per_minute", 80 + it)
+                                }
+                            }
+                        }
+                    }
+                fixture.ingestDetails(end, DataPoint("series", "heart-rate", start.toString(), end, data))
+            }
+            ingest(0, 10)
+            assertEquals(2, fixture.config.countRows("scalar_samples"))
+            ingest(20)
+            assertEquals(1, fixture.config.countRows("scalar_samples"))
+            for ((day, type) in listOf("2026-04-20" to RecordTypes.SCALAR, "2026-04-19" to RecordTypes.DATA_POINT)) {
+                val request = ReplayRequest(scope = ReplayScope.Projections, fromDate = day, toDate = day, metricTypes = listOf(type), wipe = true)
+                assertEquals(ReplayJobStatus.Completed, fixture.runReplay(request).status)
+                assertEquals(1, fixture.config.countRows("scalar_samples"))
+                assertEquals(100, fixture.config.queryInt("SELECT value FROM canonical_scalar_samples"))
+            }
+        }
+
+    @Test
+    fun replayOfAnOlderDayRestoresTheDetailsAndHonorsLaterWorkoutDeletions() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = "2026-04-19T10:00:00Z"
+            val end = "2026-04-19T11:00:00Z"
+            val deleted = "2026-04-23T09:00:00Z"
+            fixture.ingestDetails(end, Workout("w1", start, end, "Run"), DataPoint("p1", "speed", start, data = buildJsonObject {}))
+            fixture.ingestDetails(deleted, WorkoutDeletion("w1", deleted))
+            val result =
+                fixture.runReplay(
+                    ReplayRequest(scope = ReplayScope.Projections, fromDate = "2026-04-19", toDate = "2026-04-19", wipe = true),
+                )
+            assertEquals(ReplayJobStatus.Completed, result.status)
+            assertEquals(1, fixture.config.countRows("record_details"))
+            assertEquals("p1", fixture.config.queryString("SELECT provider_record_id FROM record_details"))
+        }
+
     @Test
     fun wipeRepreparesWhenIngestionCommitsAfterTheSnapshotWasRead() =
         runBlocking {
@@ -213,6 +271,16 @@ class ReplayServiceTest : PostgresIntegrationTest() {
                 projectionWipeRepository = ProjectionWipeRepository(),
                 clock = clock,
             )
+
+        suspend fun ingestDetails(
+            at: String,
+            vararg records: IngestionRecord,
+        ) {
+            ingestionService.ingestBatch(
+                IngestionBatchRequest("health_connect", "watch", ingestedAt = at, sourcePayload = buildJsonObject {}, records = records.toList()),
+                Instant.parse(at),
+            )
+        }
 
         suspend fun ingestMixedBatch() {
             ingestionService.ingestBatch(

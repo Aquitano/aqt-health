@@ -9,6 +9,7 @@ import me.aquitano.health.infrastructure.database.tables.SourcesTable
 import me.aquitano.health.infrastructure.database.toDbTimestamp
 import me.aquitano.health.shared.Cursor
 import me.aquitano.health.shared.SortDirection
+import me.aquitano.health.shared.normalizeProviderCode
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.select
 import java.time.Instant
@@ -63,7 +64,7 @@ abstract class BaseMetricReadRepository {
             .where {
                 combineConditions(
                     listOfNotNull(
-                        provider?.let { SourcesTable.code eq it },
+                        provider?.let { SourcesTable.code eq normalizeProviderCode(it) },
                         providerInstanceId?.let { SourceInstancesTable.providerInstanceId eq it },
                     ),
                 )

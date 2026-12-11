@@ -1,12 +1,15 @@
 package me.aquitano.health.application.metric.common.repository
 
 import me.aquitano.health.application.metric.common.MetricWrite
+import me.aquitano.health.application.metric.details.deleteSeriesSamples
 import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.domain.RecordTypes
+import me.aquitano.health.infrastructure.database.tables.RecordDetails
 import me.aquitano.health.infrastructure.repositories.sameRecordIdentity
 import me.aquitano.health.infrastructure.repositories.scalarContext
 import me.aquitano.health.shared.normalizeProviderCode
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.time.Instant
@@ -139,6 +142,14 @@ class ProviderRecordCorrections {
                                 "AND projection.metric_type = incoming.normalized_record_json->>'metricType'"
                             }
 
+                            RecordTypes.WORKOUT -> {
+                                "AND projection.record_type = 'workout'"
+                            }
+
+                            RecordTypes.DATA_POINT -> {
+                                "AND projection.record_type = 'data_point' AND projection.data_type = incoming.normalized_record_json->>'dataType'"
+                            }
+
                             else -> {
                                 ""
                             }
@@ -196,6 +207,9 @@ class ProviderRecordCorrections {
                                 }
                             }
                         } else {
+                            if (recordType == RecordTypes.DATA_POINT) {
+                                replacedScalars += deleteSeriesSamples(RecordDetails.id inList deleteIds.map(Long::toInt))
+                            }
                             transaction.exec(delete)
                         }
                     }
@@ -244,6 +258,7 @@ private fun projectionFor(recordType: String): Projection =
         RecordTypes.BLOOD_PRESSURE -> Projection("blood_pressure_measurements", "measured_at")
         RecordTypes.DAILY_METRIC -> Projection("daily_metric_values", "date::timestamp AT TIME ZONE 'UTC'")
         RecordTypes.SCALAR -> Projection("scalar_samples", "measured_at")
+        RecordTypes.WORKOUT, RecordTypes.DATA_POINT -> Projection("record_details", "start_at", "end_at")
         else -> error("Unsupported correction record type: $recordType")
     }
 

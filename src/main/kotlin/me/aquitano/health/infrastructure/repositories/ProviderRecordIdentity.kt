@@ -11,6 +11,7 @@ internal fun sameRecordIdentity(
             AND ${scalarContext(left)} = ${scalarContext(right)}
             AND COALESCE($left.normalized_record_json->>'segment', '') = COALESCE($right.normalized_record_json->>'segment', '')
         WHEN 'daily_metric' THEN $left.normalized_record_json->>'metricType' = $right.normalized_record_json->>'metricType'
+        WHEN 'data_point' THEN $left.normalized_record_json->>'dataType' = $right.normalized_record_json->>'dataType'
         ELSE TRUE
     END)"""
 

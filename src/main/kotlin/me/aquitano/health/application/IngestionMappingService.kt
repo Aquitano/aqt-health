@@ -109,6 +109,9 @@ class IngestionMappingService {
             is BloodPressure -> mapBloodPressure(field, dto, issues)
             is ScalarSample -> mapScalarSample(field, dto, issues)
             is DailyMetric -> mapDailyMetric(field, dto, issues)
+            is Workout -> mapWorkout(field, dto, issues)
+            is WorkoutDeletion -> mapWorkoutDeletion(field, dto, issues)
+            is DataPoint -> mapDataPoint(field, dto, issues)
         }
     }
 }

@@ -24,6 +24,8 @@ import me.aquitano.health.application.metric.daily.DailyMetricQueryService
 import me.aquitano.health.application.metric.daily.repository.DailyMetricReadRepository
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
 import me.aquitano.health.application.metric.dashboard.DashboardQueryService
+import me.aquitano.health.application.metric.details.RecordDetailsQueryService
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
 import me.aquitano.health.application.metric.scalar.ScalarMetricQueryService
 import me.aquitano.health.application.metric.scalar.ScalarSampleReadRepository
 import me.aquitano.health.application.metric.scalar.ScalarSampleWriteRepository
@@ -114,6 +116,7 @@ fun ingestionModule() =
         // Metric write repositories
         singleOf(::ActivitySummaryWriteRepository)
         singleOf(::DailyMetricWriteRepository)
+        singleOf(::RecordDetailsRepository)
         singleOf(::CardiovascularWriteRepository)
         singleOf(::ScalarSampleWriteRepository)
         singleOf(::SleepWriteRepository)
@@ -155,6 +158,7 @@ fun metricsReadModule() =
         // Query services
         singleOf(::ActivityQueryService)
         singleOf(::DailyMetricQueryService)
+        singleOf(::RecordDetailsQueryService)
         singleOf(::CardiovascularQueryService)
         singleOf(::ScalarMetricQueryService)
         singleOf(::SleepQueryService)
