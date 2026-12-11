@@ -257,4 +257,5 @@ private fun ProviderOAuthAccount.toSyncAccount(): SyncAccount =
         encryptedRefreshToken = refreshTokenCiphertext,
         expiresAt = expiresAt,
         accountStatus = accountStatus,
+        scope = scope,
     )

@@ -19,6 +19,15 @@ class GoogleHealthSyncAdapter(
     override val tokenRefreshFailureMessage: String = "Google OAuth token refresh failed"
     override val providerRequestInterval: Duration = PROVIDER_REQUEST_INTERVAL
 
+    override fun grantedDataTypes(scope: String): List<String> = GoogleHealthDataType.grantedCodes(scope)
+
+    override fun alwaysRefresh(dataType: String): Boolean = GoogleHealthDataType.fromCode(dataType).fetch == GoogleHealthFetch.Current
+
+    override fun singleWindow(dataType: String): Boolean {
+        val type = GoogleHealthDataType.fromCode(dataType)
+        return type == GoogleHealthDataType.Electrocardiogram || type.fetch == GoogleHealthFetch.Current
+    }
+
     override suspend fun refreshAccessToken(
         refreshToken: String,
         now: Instant,

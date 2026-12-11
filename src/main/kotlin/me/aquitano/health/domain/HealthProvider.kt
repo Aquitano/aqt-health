@@ -1,5 +1,6 @@
 package me.aquitano.health.domain
 
+import java.time.Duration
 import java.time.Instant
 
 interface HealthProvider {
@@ -12,19 +13,27 @@ interface HealthProvider {
 
     fun isConfigured(): Boolean
 
-    fun getAuthUrl(state: String): String
-
-    /** Exchanges an authorization code and stores the resulting provider account. */
-    suspend fun connect(
-        code: String,
+    fun initialSyncFrom(
         now: Instant,
-    ): ProviderConnection
+        lookback: Duration,
+    ): Instant = now.minus(lookback)
 
     suspend fun sync(
         request: ProviderSyncRequest,
         now: Instant,
         progress: ProviderSyncProgressSink = ProviderSyncProgressSink.None,
     ): ProviderSyncSummary
+}
+
+interface OAuthHealthProvider : HealthProvider {
+    fun grantedDataTypes(scope: String): List<String> = descriptor.supportedDataTypes
+
+    fun getAuthUrl(state: String): String
+
+    suspend fun connect(
+        code: String,
+        now: Instant,
+    ): ProviderConnection
 }
 
 data class HealthProviderDescriptor(

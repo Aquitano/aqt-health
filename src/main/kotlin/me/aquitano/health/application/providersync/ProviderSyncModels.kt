@@ -17,6 +17,7 @@ data class SyncAccount(
     val encryptedRefreshToken: String,
     val expiresAt: Instant,
     val accountStatus: ProviderAccountStatus,
+    val scope: String = "",
 )
 
 data class ProviderAccessToken(

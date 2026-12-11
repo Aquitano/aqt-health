@@ -57,9 +57,9 @@ class GeneratedGoogleHealthClient(
         to: Instant,
         pageSize: Int,
     ): GoogleHealthFetchResult =
-        when (val fetch = dataType.fetch) {
-            is GoogleHealthFetch.Reconcile -> reconcile(service, dataType, fetch.filter(from, to), pageSize)
+        when (dataType.fetch) {
             GoogleHealthFetch.ActivityRollUp -> activityRollUp(service, dataType, from, to)
+            else -> reconcile(service, dataType, dataType.filter(from, to), pageSize)
         }
 
     private fun reconcile(
@@ -147,7 +147,7 @@ class GeneratedGoogleHealthClient(
                 .build()
         val byDate = sortedMapOf<String, MutableMap<String, JsonElement>>()
         val pages =
-            GoogleHealthFetch.ActivityRollUp.rollUpTypes.mapIndexed { pageIndex, rollUpType ->
+            activityRollUpTypes.mapIndexed { pageIndex, rollUpType ->
                 val request =
                     DailyRollUpDataPointsRequest
                         .newBuilder()

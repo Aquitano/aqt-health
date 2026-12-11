@@ -254,7 +254,7 @@ internal fun Route.providerRoutes() {
         providerCodePath()
         idempotencyKeyHeader()
         jsonRequest<ProviderSyncRequest>(
-            "Provider sync request. Historical ranges up to 1095 days (3 years) are accepted for backfill and processed by the backend job worker; longer histories need several jobs.",
+            "Omit both timestamps for all Hevy workout changes or seven days of Google Health or Withings data. Explicit ranges are limited to 1095 days. Hevy ranges select update and deletion times.",
             "syncJobRequest" to providerSyncRequestExample(),
         )
         responses {

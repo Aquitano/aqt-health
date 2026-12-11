@@ -91,6 +91,7 @@ class ProviderStatusRouteTest : PostgresIntegrationTest() {
             assertEquals("google-health-me", account.string("providerInstanceId"))
             assertEquals("connected", account.string("status"))
             assertEquals("valid", account.string("tokenStatus"))
+            assertEquals(listOf("sleep"), account.getValue("availableDataTypes").jsonArray.map { it.jsonPrimitive.content })
             assertEquals("2026-05-15T10:00:00Z", account.string("connectedAt"))
             assertEquals("2026-05-15T11:00:00Z", account.string("lastSyncAt"))
         }
@@ -303,7 +304,7 @@ class ProviderStatusRouteTest : PostgresIntegrationTest() {
             '$refreshTokenCiphertext',
             'Bearer',
             '$expiresAt',
-            'scope',
+            'https://www.googleapis.com/auth/googlehealth.sleep.readonly',
             '$accountStatus',
             '2026-05-15T10:00:00Z',
             ${disconnectedAt?.let { "'$it'" } ?: "NULL"},

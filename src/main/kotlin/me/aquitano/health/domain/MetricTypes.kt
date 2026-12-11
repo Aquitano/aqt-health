@@ -20,6 +20,7 @@ object SleepStages {
 }
 
 object BodyMetricTypes {
+    const val HEIGHT = "height"
     const val WEIGHT = "weight"
     const val BODY_FAT = "body_fat"
     const val MUSCLE = "muscle"

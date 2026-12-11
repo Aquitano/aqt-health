@@ -5,6 +5,7 @@ import me.aquitano.health.api.dto.*
 import me.aquitano.health.domain.BodyMetricTypes
 import me.aquitano.health.domain.DailyMetricRegistry
 import me.aquitano.health.domain.DailyMetricTypes
+import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.domain.ScalarMetricTypes
 import me.aquitano.health.domain.roundToScalarPrecision
 import me.aquitano.health.shared.AppJson
@@ -14,21 +15,26 @@ import me.aquitano.health.shared.objOrNull
 import me.aquitano.health.shared.primitiveOrNull
 import me.aquitano.health.shared.stringOrNull
 import java.security.MessageDigest
+import java.time.Clock
 import java.time.LocalDate
 import java.util.HexFormat
 import kotlin.math.roundToInt
 
-class GoogleHealthNormalizer {
+class GoogleHealthNormalizer(
+    private val clock: Clock = Clock.systemUTC(),
+) {
     fun normalize(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
+        if (fetchResult.dataType.fetch == GoogleHealthFetch.Current) {
+            val code = fetchResult.dataType.code
+            return fetchResult.dataPoints.map { DataPoint("account:$code", code, clock.instant().toString(), data = it) }
+        }
         // mainSleep is a plain proto boolean, so false and absent print the same. It only picks
         // the summary when the window has a main sleep at all; otherwise naps are excluded.
-        val hasMainSleep = fetchResult.dataPoints.any { it.objOrNull("sleep")?.sleepMetadataFlag("mainSleep") == true }
+        val hasMainSleep =
+            fetchResult.dataType == GoogleHealthDataType.Sleep &&
+                fetchResult.dataPoints.any { it.objOrNull("sleep")?.sleepMetadataFlag("mainSleep") == true }
         val records = fetchResult.dataPoints.flatMap { normalizeDataPoint(fetchResult.dataType, it, hasMainSleep) }
-        val dateKeyed =
-            when (val fetch = fetchResult.dataType.fetch) {
-                is GoogleHealthFetch.Reconcile -> fetch.byDate
-                GoogleHealthFetch.ActivityRollUp -> true
-            }
+        val dateKeyed = fetchResult.dataType.fetch in setOf(GoogleHealthFetch.Daily, GoogleHealthFetch.ActivityRollUp)
         return if (dateKeyed) records else records.withDistinctTimeKeys("${fetchResult.dataType.code}:")
     }
 
@@ -89,6 +95,20 @@ class GoogleHealthNormalizer {
 
             GoogleHealthDataType.BodyFat -> listOfNotNull(normalizeBodyFat(code, point))
 
+            GoogleHealthDataType.Exercise -> listOfNotNull(normalizeWorkout(code, point))
+
+            GoogleHealthDataType.Height -> scalar(dataType, point, BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
+
+            GoogleHealthDataType.OxygenSaturation -> scalar(dataType, point, ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
+
+            GoogleHealthDataType.BloodGlucose -> scalar(dataType, point, ScalarMetricTypes.BLOOD_GLUCOSE, "bloodGlucoseMilligramsPerDeciliter")
+
+            GoogleHealthDataType.CoreBodyTemperature -> scalar(dataType, point, ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
+
+            GoogleHealthDataType.Vo2Max -> scalar(dataType, point, ScalarMetricTypes.VO2_MAX, "vo2Max")
+
+            GoogleHealthDataType.RunVo2Max -> scalar(dataType, point, ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
+
             GoogleHealthDataType.HeartRateVariability -> listOfNotNull(normalizeHeartRateVariability(code, point))
 
             GoogleHealthDataType.RespiratoryRateSleepSummary -> listOfNotNull(normalizeRespiratoryRate(code, point))
@@ -98,10 +118,76 @@ class GoogleHealthNormalizer {
             GoogleHealthDataType.DailyOxygenSaturation,
             GoogleHealthDataType.DailyRespiratoryRate,
             GoogleHealthDataType.DailySleepTemperature,
+            GoogleHealthDataType.DailyVo2Max,
             -> normalizeDailyMetrics(dataType, point)
 
-            GoogleHealthDataType.Activity -> listOfNotNull(normalizeActivity(code, point))
+            GoogleHealthDataType.Activity -> listOfNotNull(normalizeActivity(code, point), zoneCalories(point))
+
+            else -> listOfNotNull(normalizeDetail(dataType, point))
         }
+    }
+
+    private fun normalizeWorkout(
+        code: String,
+        point: JsonObject,
+    ): Workout? {
+        val exercise = point.objOrNull("exercise") ?: return null
+        val interval = exercise.objOrNull("interval") ?: return null
+        val startAt = interval.stringOrNull("startTime") ?: return null
+        val endAt = interval.stringOrNull("endTime") ?: return null
+        val type = exercise.stringOrNull("exerciseType")
+        return Workout(
+            providerRecordId = providerRecordId(code, point, startAt, endAt),
+            startAt = startAt,
+            endAt = endAt,
+            title = exercise.stringOrNull("displayName")?.takeIf { it.isNotBlank() } ?: type ?: "Workout",
+            activityType = type,
+            notes = exercise.stringOrNull("notes"),
+            details = exercise,
+        )
+    }
+
+    private fun scalar(
+        type: GoogleHealthDataType,
+        point: JsonObject,
+        metric: String,
+        key: String,
+        divisor: Double = 1.0,
+    ): List<IngestionRecord> {
+        val body = point.objOrNull(type.field) ?: return emptyList()
+        val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return emptyList()
+        val value = body.finiteDoubleOrNull(key)?.div(divisor) ?: return emptyList()
+        if (!checkNotNull(ScalarMetricRegistry.find(metric)).valueIsValid(value)) return emptyList()
+        val id = providerRecordId(type.code, point, at, null)
+        val sample = ScalarSample(id, at, metric, value)
+        // Glucose, temperature and VO2 readings can include meal context, device location or measurement method.
+        return if (body.keys.any { it != "sampleTime" && it != key }) {
+            listOf(sample, DataPoint("$id:detail", type.code, at, data = point))
+        } else {
+            listOf(sample)
+        }
+    }
+
+    private fun normalizeDetail(
+        type: GoogleHealthDataType,
+        point: JsonObject,
+    ): DataPoint? {
+        val body = point.objOrNull(type.field) ?: return null
+        val interval = body.objOrNull("interval")
+        val start =
+            interval?.stringOrNull("startTime")
+                ?: body.objOrNull("sampleTime")?.stringOrNull("physicalTime")
+                ?: body.objOrNull("date")?.civilDate()?.let { "${it}T00:00:00Z" }
+                ?: return null
+        val end = interval?.stringOrNull("endTime")
+        return DataPoint(providerRecordId(type.code, point, start, end), type.code, start, end, point)
+    }
+
+    private fun zoneCalories(point: JsonObject): DataPoint? {
+        val date = point.stringOrNull("date") ?: return null
+        val calories = point.objOrNull("caloriesInHeartRateZone")?.takeIf { it.isNotEmpty() } ?: return null
+        val code = "calories-in-heart-rate-zone"
+        return DataPoint("$code:$date", code, "${date}T00:00:00Z", data = calories)
     }
 
     private fun normalizeSteps(
@@ -330,6 +416,7 @@ class GoogleHealthNormalizer {
         endAt: String?,
     ): String =
         point.stringOrNull("dataPointName")?.takeIf { it.isNotBlank() }
+            ?: point.stringOrNull("name")?.takeIf { it.isNotBlank() }
             ?: "$dataType:$startOrMeasuredAt:${endAt ?: "none"}"
 
     private fun normalizeDailyMetrics(
@@ -338,6 +425,10 @@ class GoogleHealthNormalizer {
     ): List<DailyMetric> {
         val (field, values) =
             when (dataType) {
+                GoogleHealthDataType.DailyVo2Max -> {
+                    "dailyVo2Max" to listOf(DailyMetricTypes.DAILY_VO2_MAX to "vo2Max")
+                }
+
                 GoogleHealthDataType.DailyRestingHeartRate -> {
                     "dailyRestingHeartRate" to listOf(DailyMetricTypes.RESTING_HEART_RATE to "beatsPerMinute")
                 }
@@ -417,6 +508,13 @@ class GoogleHealthNormalizer {
                 providerRecordId = "$dataType:$date",
                 date = date,
                 distanceMeters = point.objOrNull("distance")?.nonNegativeLong("millimetersSum")?.let { (it / 1000.0).roundToScalarPrecision() },
+                activeEnergyKcal =
+                    point
+                        .objOrNull("activeEnergyBurned")
+                        ?.finiteDoubleOrNull("kcalSum")
+                        ?.takeIf { it >= 0.0 }
+                        ?.roundToScalarPrecision(),
+                elevationMeters = point.objOrNull("altitude")?.nonNegativeLong("gainMillimetersSum")?.let { (it / 1000.0).roundToScalarPrecision() },
                 totalEnergyKcal =
                     point
                         .objOrNull("totalCalories")

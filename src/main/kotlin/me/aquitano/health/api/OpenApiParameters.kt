@@ -4,6 +4,7 @@ package me.aquitano.health.api
 
 import io.ktor.openapi.*
 import io.ktor.utils.io.*
+import me.aquitano.external.hevy.HEVY_PROVIDER_CODE
 import me.aquitano.external.withings.WITHINGS_PROVIDER_CODE
 import me.aquitano.health.api.dto.HealthDayModuleName
 import me.aquitano.health.application.metric.common.IntParamSpec
@@ -28,12 +29,13 @@ internal fun Operation.Builder.providerCodePath() {
     parameters {
         path("providerCode") {
             description =
-                "Provider code. Current examples are `google-health` and `withings`."
+                "Provider code. Hevy uses a server API key. Only Google Health and Withings have OAuth routes."
             schema =
                 stringSchema(
                     enumValues =
                         listOf(
                             "google-health",
+                            HEVY_PROVIDER_CODE,
                             WITHINGS_PROVIDER_CODE,
                         ),
                     example = WITHINGS_PROVIDER_CODE,

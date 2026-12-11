@@ -2,8 +2,9 @@ package me.aquitano.health.application
 
 import me.aquitano.health.api.dto.ProviderCatalogResponse
 import me.aquitano.health.api.dto.ProviderDescriptorResponse
-import me.aquitano.health.domain.HealthProviderDescriptor
+import me.aquitano.health.domain.HealthProvider
 import me.aquitano.health.domain.NotFoundException
+import me.aquitano.health.domain.OAuthHealthProvider
 
 class ProviderDiscoveryService(
     private val providerRegistry: HealthProviderRegistry,
@@ -13,23 +14,23 @@ class ProviderDiscoveryService(
             items =
                 providerRegistry
                     .listProviders()
-                    .map { it.descriptor.toDto() },
+                    .map { it.toDto() },
         )
 
     fun getProvider(providerCode: String): ProviderDescriptorResponse =
         providerRegistry
             .getProvider(providerCode)
-            ?.descriptor
             ?.toDto()
             ?: throw NotFoundException("Provider '$providerCode' not found")
 
-    private fun HealthProviderDescriptor.toDto(): ProviderDescriptorResponse =
+    private fun HealthProvider.toDto(): ProviderDescriptorResponse =
         ProviderDescriptorResponse(
-            providerCode = providerCode,
-            displayName = displayName,
-            supportedDataTypes = supportedDataTypes,
-            defaultDataTypes = defaultDataTypes,
-            maxSyncRangeDays = maxSyncRangeDays,
-            supportsPageSize = supportsPageSize,
+            providerCode = descriptor.providerCode,
+            displayName = descriptor.displayName,
+            supportedDataTypes = descriptor.supportedDataTypes,
+            defaultDataTypes = descriptor.defaultDataTypes,
+            maxSyncRangeDays = descriptor.maxSyncRangeDays,
+            supportsPageSize = descriptor.supportsPageSize,
+            authentication = if (this is OAuthHealthProvider) "oauth" else "api_key",
         )
 }
