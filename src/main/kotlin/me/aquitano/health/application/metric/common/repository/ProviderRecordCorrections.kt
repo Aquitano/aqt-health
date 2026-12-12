@@ -4,7 +4,10 @@ import me.aquitano.health.application.metric.common.MetricWrite
 import me.aquitano.health.application.metric.details.deleteSeriesSamples
 import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
+import me.aquitano.health.application.metric.scalar.ScalarSampleWrite
+import me.aquitano.health.domain.DetailedRecord
 import me.aquitano.health.domain.RecordTypes
+import me.aquitano.health.domain.StepIntervalRecord
 import me.aquitano.health.infrastructure.database.tables.RecordDetails
 import me.aquitano.health.infrastructure.repositories.sameRecordIdentity
 import me.aquitano.health.infrastructure.repositories.scalarContext
@@ -29,6 +32,7 @@ data class PreparedMetricWrites(
     val googleStepDecisions: Map<Int, Boolean> = emptyMap(),
     val googleStepPriorities: Map<Int, Int> = emptyMap(),
     val replacedScalars: List<ScalarSampleTouch> = emptyList(),
+    val retainedSamples: List<ScalarSampleWrite> = emptyList(),
 )
 
 /**
@@ -54,7 +58,7 @@ class ProviderRecordCorrections {
         val googleStepIds =
             if (normalizeProviderCode(provider) == "google_health") {
                 identified
-                    .filter { it.record.recordType == RecordTypes.STEP_INTERVAL }
+                    .filter { it.record is StepIntervalRecord }
                     .mapTo(hashSetOf()) { it.ingestionRecordId }
             } else {
                 emptySet()
@@ -122,6 +126,13 @@ class ProviderRecordCorrections {
 
         val replacedSpans = mutableListOf<ReplacedRecordSpan>()
         val replacedScalars = mutableListOf<ScalarSampleTouch>()
+        val retainedSamples = mutableListOf<ScalarSampleWrite>()
+        val series =
+            buildMap {
+                for ((id, record) in identified) {
+                    if (record is DetailedRecord && record.samples.isNotEmpty()) put(id, record.samples)
+                }
+            }
         identified
             .filter { it.ingestionRecordId in eligibleIds }
             .groupBy { it.record.recordType }
@@ -183,7 +194,10 @@ class ProviderRecordCorrections {
                                 acceptedGoogleStepIds += incomingId
                                 googleStepDecisions[incomingId] = true
                             }
-                            if (rows.getInt("ingestion_record_id") >= incomingId || rows.getBoolean("unchanged")) {
+                            val owner = rows.getInt("ingestion_record_id")
+                            if (owner >= incomingId || rows.getBoolean("unchanged")) {
+                                // Replay can repair missing samples without replacing their still-current parent.
+                                if (owner <= incomingId) series[incomingId]?.mapTo(retainedSamples) { ScalarSampleWrite(owner, it) }
                                 eligibleIds -= incomingId
                             } else {
                                 deleteIds += rows.getLong("id")
@@ -223,6 +237,7 @@ class ProviderRecordCorrections {
             googleStepDecisions,
             googleStepPriorities,
             replacedScalars,
+            retainedSamples,
         )
     }
 

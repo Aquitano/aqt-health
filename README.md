@@ -263,11 +263,13 @@ aqt-health data-points
 aqt-health data-points nutrition provider=health-connect
 ```
 
-The first command previews counts locally without an API key. Use a trusted backup. `--apply` sends the health records to `AQT_HEALTH_URL`, including notes, location tracks and any sensitive categories in the export. The server keeps an append-only ingestion log. The CLI ignores app icons and access logs. It removes its temporary database when the import ends.
+The first command previews counts locally without an API key. Use a trusted backup. If the uncompressed database exceeds 2 GiB, pass the extracted `.db` file directly. The CLI removes its temporary database when the import ends.
+
+`--apply` sends the health records to `AQT_HEALTH_URL`, including notes, location tracks and any sensitive categories in the export. The server keeps an append-only ingestion log. The CLI ignores app icons and access logs.
 
 The importer reads timestamped record tables with UUIDs. It keeps Android's original units and nested samples, sleep stages, exercise segments and laps. Each writing app gets its own source when the export identifies it. Exercises appear in `workouts`. Other records are available through `data-points`. Supported readings also populate steps, sleep, heart rate, blood pressure and body metrics. For example, weight in grams becomes kilograms in `metrics/weight`.
 
-Run the command again for each new backup. Repeating an unchanged batch is safe. A later backup can correct a record with the same UUID. An absent row does not establish a deletion. Android can change this backup format between releases.
+Run the command again for each new backup. Repeating an unchanged batch is safe. A later backup can correct a record with the same UUID, including restoring a previous value. A step count of zero clears the earlier interval. A missing row leaves it in place. Android can change this backup format between releases.
 
 ## Providers
 

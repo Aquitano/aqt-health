@@ -67,6 +67,7 @@ class GoogleHealthNormalizer(
     private fun IngestionRecord.withProviderRecordId(id: String): IngestionRecord =
         when (this) {
             is StepInterval -> copy(providerRecordId = id)
+            is StepIntervalDeletion -> copy(providerRecordId = id)
             is SleepSession -> copy(providerRecordId = id)
             is SleepSummary -> copy(providerRecordId = id)
             is ActivitySummary -> copy(providerRecordId = id)

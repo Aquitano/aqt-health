@@ -9,8 +9,11 @@ type Table = { name: string; columns: Set<string> };
 type Child = { name: string; parent: string; key: string; target: string };
 type Batch = { providerInstanceId: string; dataType: string; records: string[]; sourceCount: number; bytes: number };
 
-async function extractDatabase(zip: Bun.BunFile, path: string) {
+const maxDatabaseBytes = 2 * 1024 ** 3;
+
+async function extractDatabase(zip: Bun.BunFile, path: string, maxBytes: number) {
   let complete = false;
+  let written = 0;
   let fd: number | undefined;
   const unzip = new Unzip((file) => {
     if (file.name.split("/").pop() !== "health_connect_export.db") return;
@@ -19,6 +22,8 @@ async function extractDatabase(zip: Bun.BunFile, path: string) {
     fd = output;
     file.ondata = (error, bytes, final) => {
       if (error) throw error;
+      written += bytes.byteLength;
+      if (written > maxBytes) throw new Error("The uncompressed database exceeds the ZIP import limit. Import the extracted .db file instead.");
       writeFileSync(output, bytes);
       complete = final;
     };
@@ -26,7 +31,9 @@ async function extractDatabase(zip: Bun.BunFile, path: string) {
   });
   unzip.register(UnzipInflate);
   try {
-    for await (const chunk of zip.stream()) unzip.push(chunk);
+    for await (const chunk of zip.stream()) {
+      for (let offset = 0; offset < chunk.length; offset += 16384) unzip.push(chunk.subarray(offset, offset + 16384));
+    }
     unzip.push(new Uint8Array(), true);
     if (!complete) throw new Error("The ZIP needs a complete health_connect_export.db");
   } finally {
@@ -169,7 +176,9 @@ function* metrics(dataType: string, id: string, startAt: string, endAt: string |
       break;
     }
     case "steps":
-      if (endAt && endAt > startAt && typeof row.count === "number" && row.count > 0) {
+      if (row.count === 0) {
+        yield { type: "step_interval_deletion", providerRecordId, deletedAt: startAt };
+      } else if (endAt && endAt > startAt && typeof row.count === "number" && row.count > 0) {
         yield { type: "step_interval", providerRecordId, startAt, endAt, steps: row.count };
       }
       break;
@@ -229,13 +238,13 @@ function* recordsFromDatabase(db: Database) {
 }
 
 /** Streams Android backup records from a SQLite database or its scheduled export ZIP. */
-export async function* healthConnectBatches(file: string) {
+export async function* healthConnectBatches(file: string, maxBytes = maxDatabaseBytes) {
   const input = Bun.file(file);
   const zipped = await input.slice(0, 2).text() === "PK";
   const dir = zipped ? mkdtempSync(join(tmpdir(), "aqt-health-")) : undefined;
   try {
     const path = dir ? join(dir, "health_connect_export.db") : file;
-    if (dir) await extractDatabase(input, path);
+    if (dir) await extractDatabase(input, path, maxBytes);
     using db = new Database(path, { readonly: true });
     db.run("PRAGMA trusted_schema = OFF");
     const pending = new Map<string, Batch>();

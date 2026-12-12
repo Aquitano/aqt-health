@@ -4,8 +4,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.Workout
-import me.aquitano.health.api.dto.WorkoutDeletion
 import me.aquitano.health.domain.DetailedRecord
+import me.aquitano.health.domain.RecordDeletion
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.domain.ScalarMetricTypes
@@ -47,15 +47,16 @@ internal fun mapWorkout(
     return DetailedRecord(dto.providerRecordId, RecordTypes.WORKOUT, start, end, RecordTypes.WORKOUT)
 }
 
-internal fun mapWorkoutDeletion(
+internal fun mapDeletion(
     field: String,
-    dto: WorkoutDeletion,
+    providerRecordId: String,
+    recordType: String,
+    deletedAt: String,
     issues: MutableList<ValidationIssue>,
-): DetailedRecord? {
-    requiredNonBlank(dto.providerRecordId, "$field.providerRecordId", issues)
-    val deletedAt = parseInstant(dto.deletedAt, "$field.deletedAt", issues) ?: return null
-    // Sharing the workout's identity prevents replay of an old day from restoring a deleted workout.
-    return DetailedRecord(dto.providerRecordId, RecordTypes.WORKOUT, deletedAt, null, RecordTypes.WORKOUT, deleted = true)
+): RecordDeletion? {
+    requiredNonBlank(providerRecordId, "$field.providerRecordId", issues)
+    val at = parseInstant(deletedAt, "$field.deletedAt", issues) ?: return null
+    return RecordDeletion(providerRecordId, recordType, at)
 }
 
 internal fun mapDataPoint(

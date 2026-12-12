@@ -17,6 +17,7 @@ import me.aquitano.health.api.dto.ReplayRequest
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.api.dto.SleepSession
 import me.aquitano.health.api.dto.StepInterval
+import me.aquitano.health.api.dto.StepIntervalDeletion
 import me.aquitano.health.api.dto.Workout
 import me.aquitano.health.api.dto.WorkoutDeletion
 import me.aquitano.health.domain.RecordTypes
@@ -47,6 +48,41 @@ import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
     @Test
+    fun anAndroidBackupCanClearStepsAndThenRestoreTheOriginalCount() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = "2026-04-19T10:00:00Z"
+            val end = "2026-04-19T10:20:00Z"
+            val id = "steps:abc:metric"
+            val steps = StepInterval(id, start, end, 100)
+
+            suspend fun importRecord(
+                batch: String,
+                record: IngestionRecord,
+            ) = fixture.ingestionService.ingestBatch(
+                IngestionBatchRequest(
+                    "health_connect",
+                    "watch",
+                    batch,
+                    end,
+                    buildJsonObject { put("format", "health_connect_export.db") },
+                    listOf(record),
+                ),
+                Instant.parse(end),
+            )
+
+            assertEquals(1, importRecord("first", steps).ingestionRecordsStored)
+            assertTrue(importRecord("unchanged", steps).duplicateBatch)
+            assertEquals(listOf("2026-04-19"), importRecord("zero", StepIntervalDeletion(id, start)).affectedStepSummaryDates)
+            assertEquals(0, fixture.config.countRows("canonical_step_day_bucket_contributions"))
+            assertTrue(importRecord("first", steps).duplicateBatch)
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+            assertEquals(0, fixture.config.countRows("step_samples"))
+            assertEquals(1, importRecord("restored", steps).ingestionRecordsStored)
+            assertEquals(100, fixture.config.queryInt("SELECT SUM(value)::int FROM canonical_step_day_bucket_contributions"))
+        }
+
+    @Test
     fun correctingAnAndroidSeriesReplacesAllSamplesEvenAcrossReplayDays() =
         runBlocking {
             val fixture = Fixture()
@@ -71,6 +107,12 @@ class ReplayServiceTest : PostgresIntegrationTest() {
             assertEquals(2, fixture.config.countRows("scalar_samples"))
             ingest(20)
             assertEquals(1, fixture.config.countRows("scalar_samples"))
+            val parent = fixture.config.queryInt("SELECT ingestion_record_id FROM record_details")
+            fixture.config.execute("DELETE FROM scalar_samples")
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections)).status)
+            assertEquals(parent, fixture.config.queryInt("SELECT ingestion_record_id FROM record_details"))
+            assertEquals(parent, fixture.config.queryInt("SELECT ingestion_record_id FROM scalar_samples"))
+            assertEquals(100, fixture.config.queryInt("SELECT value FROM canonical_scalar_samples"))
             for ((day, type) in listOf("2026-04-20" to RecordTypes.SCALAR, "2026-04-19" to RecordTypes.DATA_POINT)) {
                 val request = ReplayRequest(scope = ReplayScope.Projections, fromDate = day, toDate = day, metricTypes = listOf(type), wipe = true)
                 assertEquals(ReplayJobStatus.Completed, fixture.runReplay(request).status)
@@ -258,7 +300,7 @@ class ReplayServiceTest : PostgresIntegrationTest() {
         val database: Database = openDatabase(config)
         val clock = Clock.systemUTC()
         private val derivedRebuildExecutor = realDerivedRebuildExecutor(database)
-        private val ingestionService = ingestionService(database, derivedRebuildExecutor)
+        val ingestionService = ingestionService(database, derivedRebuildExecutor)
         val replayService =
             ReplayService(
                 database = database,

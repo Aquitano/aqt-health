@@ -103,6 +103,7 @@ class IngestionMappingService {
         val field = "records[$index]"
         return when (dto) {
             is StepInterval -> mapStepInterval(field, dto, issues)
+            is StepIntervalDeletion -> mapDeletion(field, dto.providerRecordId, RecordTypes.STEP_INTERVAL, dto.deletedAt, issues)
             is SleepSession -> mapSleepSession(field, dto, issues)
             is ActivitySummary -> mapActivitySummary(field, dto, issues)
             is SleepSummary -> mapSleepSummary(field, dto, issues)
@@ -110,7 +111,7 @@ class IngestionMappingService {
             is ScalarSample -> mapScalarSample(field, dto, issues)
             is DailyMetric -> mapDailyMetric(field, dto, issues)
             is Workout -> mapWorkout(field, dto, issues)
-            is WorkoutDeletion -> mapWorkoutDeletion(field, dto, issues)
+            is WorkoutDeletion -> mapDeletion(field, dto.providerRecordId, RecordTypes.WORKOUT, dto.deletedAt, issues)
             is DataPoint -> mapDataPoint(field, dto, issues)
         }
     }

@@ -495,6 +495,7 @@ async function schedule(config: Config, command: Extract<Command, { kind: "sched
 
 async function importHealthConnect(file: string, config?: Config): Promise<Result<unknown>> {
   const counts: Record<string, number> = {};
+  const importId = crypto.randomUUID();
   let batches = 0;
   let stored = 0;
   let duplicateBatches = 0;
@@ -508,7 +509,7 @@ async function importHealthConnect(file: string, config?: Config): Promise<Resul
       const header = {
         provider: "health_connect",
         providerInstanceId,
-        batchExternalId: `health-connect:${Bun.CryptoHasher.hash("sha256", payload, "hex")}`,
+        batchExternalId: `health-connect:${importId}:${batches}`,
         ingestedAt: new Date().toISOString(),
         sourcePayload: { format: "health_connect_export.db", dataType },
       };

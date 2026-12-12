@@ -68,6 +68,14 @@ data class WorkoutDeletion(
 ) : IngestionRecord()
 
 @Serializable
+@SerialName("step_interval_deletion")
+data class StepIntervalDeletion(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+@Serializable
 @SerialName("data_point")
 data class DataPoint(
     override val providerRecordId: String,

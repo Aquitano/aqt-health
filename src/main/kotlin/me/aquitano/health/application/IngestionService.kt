@@ -1,6 +1,7 @@
 package me.aquitano.health.application
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.serialization.json.JsonObject
 import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.api.dto.IngestionSummaryResponse
 import me.aquitano.health.api.dto.MetricSkippedCountsResponse
@@ -15,12 +16,20 @@ import me.aquitano.health.infrastructure.repositories.PendingDerivedRebuildRecor
 import me.aquitano.health.infrastructure.repositories.PendingDerivedRebuildRepository
 import me.aquitano.health.infrastructure.repositories.SupportRepository
 import me.aquitano.health.shared.AppJson
+import me.aquitano.health.shared.stringOrNull
 import org.jetbrains.exposed.v1.jdbc.Database
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.CancellationException
 
 private val logger = KotlinLogging.logger {}
+
+// Request IDs protect retries. The same content in a later backup can be a correction.
+private fun ValidatedIngestionBatch.healthConnectSnapshot(): IngestionSnapshot? {
+    if (provider != "health_connect" || (sourcePayload as? JsonObject)?.stringOrNull("format") != "health_connect_export.db") return null
+    val hash = idempotencyRequestHash(*records.map { it.normalizedJson }.toTypedArray())
+    return IngestionSnapshot("health-connect:$hash", hash)
+}
 
 class IngestionService(
     private val database: Database,
@@ -66,6 +75,7 @@ class IngestionService(
         allowEmptyRecords: Boolean = false,
     ): IngestionSummaryResponse {
         val validated = mappingService.validateAndMap(request, allowEmptyRecords)
+        val importSnapshot = validated.healthConnectSnapshot()
         logger.infoWithContext(
             "ingestion_batch_received",
             "provider" to validated.provider,
@@ -90,15 +100,21 @@ class IngestionService(
                                 it,
                             )
                         }
-                if (existingBatch?.status == BatchStatus.Processed) {
+                val duplicateId =
+                    when {
+                        existingBatch?.status == BatchStatus.Processed -> existingBatch.id
+                        existingBatch != null || importSnapshot == null -> null
+                        else -> ingestionRepository.reusableSyncBatchId(sourceInstance.id, importSnapshot.windowKey, importSnapshot.contentHash)
+                    }
+                if (duplicateId != null) {
                     logger.infoWithContext(
                         "ingestion_batch_duplicate",
-                        "batchId" to existingBatch.id,
+                        "batchId" to duplicateId,
                         "recordCount" to validated.records.size,
                     )
                     return@suspendDbTransaction IngestionTransactionResult.Success(
                         IngestionSummaryResponse(
-                            batchId = existingBatch.id,
+                            batchId = duplicateId,
                             status = BatchStatus.Processed,
                             duplicateBatch = true,
                             recordsReceived = validated.records.size,
@@ -146,7 +162,7 @@ class IngestionService(
                         sourcePayloadJson = AppJson.encodeToString(validated.sourcePayload),
                         ingestedAt = validated.ingestedAt,
                         receivedAt = now,
-                        snapshot = snapshot,
+                        snapshot = snapshot ?: importSnapshot,
                     )
                 val ingestionRecords =
                     ingestionRepository.insertRecords(

@@ -19,6 +19,7 @@ import me.aquitano.health.domain.DailyMetricRecord
 import me.aquitano.health.domain.DetailedRecord
 import me.aquitano.health.domain.HealthRecord
 import me.aquitano.health.domain.MetricCreatedCounts
+import me.aquitano.health.domain.RecordDeletion
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarSampleRecord
 import me.aquitano.health.domain.SleepSessionRecord
@@ -71,8 +72,12 @@ class MetricWriteService(
         prepared.writes.forEach { (ingestionRecordId, record) ->
             val inserted =
                 when (record) {
+                    is RecordDeletion -> {
+                        return@forEach
+                    }
+
                     is DetailedRecord -> {
-                        if (!record.deleted) details += ingestionRecordId to record
+                        details += ingestionRecordId to record
                         record.samples.mapTo(scalarWrites) { ScalarSampleWrite(ingestionRecordId, it) }
                         return@forEach
                     }
@@ -155,8 +160,10 @@ class MetricWriteService(
         }
 
         val touchedScalars = prepared.replacedScalars.toMutableList()
-        if (scalarWrites.isNotEmpty()) {
-            val inserted = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, scalarWrites, now)
+
+        fun writeSamples(samples: List<ScalarSampleWrite>): Int {
+            if (samples.isEmpty()) return 0
+            val inserted = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, samples, now)
             inserted.mapTo(touchedScalars) { ScalarSampleTouch(it.record.value.metricType, it.record.measuredAt) }
             // inserted is the repository's in-memory dedup decision and is authoritative for
             // these counts: created = rows that passed dedup, duplicateSkipped = the rest. The
@@ -164,8 +171,10 @@ class MetricWriteService(
             // pre-check; that rare case is counted as created here because a multi-row statement
             // can't distinguish inserted from conflict-ignored rows without an extra round trip.
             created += MetricCreatedCounts(inserted.groupingBy { it.record.value.metricType }.eachCount())
-            duplicateSkipped += scalarWrites.size - inserted.size
+            return inserted.size
         }
+        duplicateSkipped += scalarWrites.size - writeSamples(scalarWrites)
+        writeSamples(prepared.retainedSamples)
         if (refreshCanonical) CanonicalScalarFlags.refreshAround(touchedScalars)
 
         corrections.recordGoogleStepDecisions(googleStepDecisions, prepared.googleStepPriorities)

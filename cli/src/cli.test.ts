@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./cli";
+import { healthConnectBatches } from "./health-connect";
 
 const API_KEY = "test-key";
 const seen: URL[] = [];
@@ -144,7 +145,7 @@ test("sync submits a typed idempotent job and schedule only writes with paramete
   expect((await cli("schedule", "hevy", "enabled=1")).exitCode).toBe(2);
 });
 
-test("Health Connect previews locally and imports the same records from ZIP or SQLite with stable IDs", async () => {
+test("Health Connect keeps record IDs stable across imports and gives each upload a new retry key", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aqt-health-test-"));
   try {
     const file = join(dir, "health_connect_export.db");
@@ -158,6 +159,8 @@ test("Health Connect previews locally and imports the same records from ZIP or S
       CREATE TABLE exercise_segments_table (parent_key INTEGER REFERENCES exercise_session_record_table(row_id),
         segment_type INTEGER, repetitions_count INTEGER);
       INSERT INTO exercise_segments_table VALUES (5, 55, 10);
+      CREATE TABLE steps_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, start_time INTEGER, end_time INTEGER, count INTEGER);
+      INSERT INTO steps_record_table VALUES (1, X'aabb', 1000, 90000, 0);
       CREATE TABLE weight_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, time INTEGER, weight REAL);
       INSERT INTO weight_record_table VALUES (1, X'1234', 1000, 74500);
     `);
@@ -165,11 +168,12 @@ test("Health Connect previews locally and imports the same records from ZIP or S
     const zip = join(dir, "backup.zip");
     await Bun.write(zip, zipSync({ "health_connect_export.db": await Bun.file(file).bytes() }));
     const before = seen.length;
-    expect((await cli("import-health-connect", zip)).json).toEqual({ preview: true, counts: { "exercise-session": 1, weight: 1 } });
+    await expect(healthConnectBatches(zip, 1024).next()).rejects.toThrow("exceeds the ZIP import limit");
+    expect((await cli("import-health-connect", zip)).json).toEqual({ preview: true, counts: { "exercise-session": 1, steps: 1, weight: 1 } });
     expect(seen.length).toBe(before);
     for (const backup of [zip, file]) {
       const result = await cli("import-health-connect", backup, "--apply");
-      expect(result.json).toMatchObject({ batches: 2, stored: 2 });
+      expect(result.json).toMatchObject({ batches: 3, stored: 3 });
     }
     expect(uploads[0]).toMatchObject({
       provider: "health_connect",
@@ -180,10 +184,17 @@ test("Health Connect previews locally and imports the same records from ZIP or S
       }],
     });
     expect(uploads[1]).toMatchObject({ records: [
+      { type: "data_point", dataType: "steps", data: { count: 0 } },
+      { type: "step_interval_deletion", providerRecordId: "steps:aabb:metric" },
+    ] });
+    expect(uploads[2]).toMatchObject({ records: [
       { type: "data_point", dataType: "weight", data: { weight: 74500 } },
       { type: "scalar", metricType: "weight", value: 74.5 },
     ] });
-    expect(uploads[2]).toMatchObject({ batchExternalId: (uploads[0] as { batchExternalId: string }).batchExternalId });
+    const [first, , , repeated] = uploads as { batchExternalId: string; records: unknown[] }[];
+    expect(repeated?.records).toEqual(first?.records);
+    expect(repeated?.batchExternalId).toBeString();
+    expect(repeated?.batchExternalId).not.toBe(first?.batchExternalId);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
