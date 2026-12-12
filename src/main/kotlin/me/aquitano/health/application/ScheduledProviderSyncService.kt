@@ -46,12 +46,15 @@ class ScheduledProviderSyncService(
     private val repository: ScheduledSyncRepository,
     private val runGuard: ScheduledSyncRunGuard = ScheduledSyncRunGuard(),
 ) {
-    private suspend fun HealthProvider.requireAccount(instanceId: String) {
+    private suspend fun HealthProvider.requireAccount(
+        instanceId: String,
+        allowMissingKey: Boolean,
+    ) {
         val exists =
             if (this is OAuthHealthProvider) {
                 providerOAuthRepository.accountByProviderInstanceForStatus(providerCode, instanceId) != null
             } else {
-                isConfigured() && defaultProviderInstanceId == instanceId
+                defaultProviderInstanceId == instanceId && (isConfigured() || allowMissingKey)
             }
         if (!exists) throw NotFoundException("Provider account '$instanceId' not found")
     }
@@ -64,10 +67,9 @@ class ScheduledProviderSyncService(
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
         val normalizedCode = provider.providerCode
-        provider.requireAccount(providerInstanceId)
-        val config =
-            repository.getConfig(normalizedCode, providerInstanceId)
-                ?: defaultConfig(provider, providerInstanceId)
+        val existing = repository.getConfig(normalizedCode, providerInstanceId)
+        provider.requireAccount(providerInstanceId, allowMissingKey = existing != null)
+        val config = existing ?: defaultConfig(provider, providerInstanceId)
         val checkpoints =
             config.id
                 .takeIf { it > 0 }
@@ -86,9 +88,8 @@ class ScheduledProviderSyncService(
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
         val normalizedCode = provider.providerCode
-        provider.requireAccount(providerInstanceId)
-
         val existing = repository.getConfig(normalizedCode, providerInstanceId)
+        provider.requireAccount(providerInstanceId, allowMissingKey = existing != null && request.enabled == false)
         val enabled = request.enabled ?: existing?.enabled ?: false
         val dataTypes =
             validateDataTypes(

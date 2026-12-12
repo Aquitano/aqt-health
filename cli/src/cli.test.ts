@@ -26,7 +26,7 @@ const server = Bun.serve({
       case "/api/v2/data-points/catalog":
         return Response.json({ items: [], meta: { count: 0 } });
       case "/api/v2/providers/hevy/accounts":
-        return Response.json({ accounts: [{ providerInstanceId: "hevy-me", status: "connected" }] });
+        return Response.json({ accounts: [] });
       case "/api/v2/providers/google-health/oauth/start":
         return Response.json({ authorizationUrl: "https://accounts.example.test" });
       case "/api/v2/providers/hevy/sync-jobs":
@@ -139,6 +139,7 @@ test("sync submits a typed idempotent job and schedule only writes with paramete
   const { json } = await cli("sync", "hevy", "dataTypes=workouts", "pageSize=8");
   expect(json).toMatchObject({ method: "POST", payload: { dataTypes: ["workouts"], pageSize: 8 }, key: expect.any(String) });
   expect((await cli("schedule", "hevy")).json).toMatchObject({ method: "GET" });
+  expect((await cli("schedule", "hevy", "enabled=false")).json).toMatchObject({ method: "PUT", payload: { enabled: false } });
   expect((await cli("schedule", "hevy", "enabled=true", "cadenceMinutes=60")).json)
     .toMatchObject({ method: "PUT", payload: { enabled: true, cadenceMinutes: 60 } });
   expect((await cli("sync", "hevy/../other")).exitCode).toBe(2);

@@ -291,7 +291,9 @@ aqt-health lifts "bench press"
 aqt-health workouts exercise="bench press" latest=true
 ```
 
-The first scheduled run reads the full Hevy workout event history. Later runs use the last checkpoint and overlap to pick up edits and deletions. For a one-off full refresh, run `aqt-health sync hevy`. A manual `from` and `to` select when the workout changed in Hevy. The `workouts` read filters on the workout start. All requests to Hevy are reads.
+The first scheduled run reads the full Hevy workout event history. Later runs use the last checkpoint and overlap to pick up edits and deletions. After removing the key, you can still inspect an existing schedule and disable it with `aqt-health schedule hevy enabled=false`.
+
+For a one-off full refresh, run `aqt-health sync hevy`. A manual `from` and `to` select when the workout changed in Hevy. The `workouts` read filters on the workout start. All requests to Hevy are reads.
 
 Workouts include ordered exercises and sets, template and superset IDs, notes, routine references, set types, weights in kg, reps, RPE, duration, distance and custom metrics when logged. `volumeKg` sums weight times reps, including warmups, where both are present. Negative assistance weights count toward sets and reps only.
 

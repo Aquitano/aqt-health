@@ -473,7 +473,7 @@ const Accounts = type({ accounts: type({ providerInstanceId: "string", status: "
 
 async function schedule(config: Config, command: Extract<Command, { kind: "schedule" }>): Promise<Result<unknown>> {
   const path = `providers/${command.provider}/accounts`;
-  let id = command.instance;
+  let id = command.instance ?? (command.provider === "hevy" ? "hevy-me" : undefined);
   if (!id) {
     const list = resolve(config, path);
     if (!list.ok) return list;

@@ -11,6 +11,7 @@ import me.aquitano.health.api.dto.*
 import me.aquitano.health.application.HealthProviderRegistry
 import me.aquitano.health.application.ScheduledProviderSyncService
 import me.aquitano.health.application.toDomain
+import me.aquitano.health.domain.NotFoundException
 import me.aquitano.health.domain.SyncStatus
 import me.aquitano.health.shared.AppJson
 import me.aquitano.health.test.PostgresIntegrationTest
@@ -21,6 +22,8 @@ import org.koin.ktor.ext.getKoin
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HevyProviderTest : PostgresIntegrationTest() {
@@ -100,6 +103,15 @@ class HevyProviderTest : PostgresIntegrationTest() {
                 assertEquals(listOf("1970-01-01T00:00:00Z", "2026-04-19T11:59:59Z"), cursors.toList())
                 val checkpoint = service.getConfig("hevy", "hevy-me").checkpoints.single()
                 assertEquals(now.toString(), checkpoint.checkpointAt)
+
+                val withoutKey = services.get<ScheduledProviderSyncService>()
+                assertTrue(withoutKey.getConfig("hevy", "hevy-me").enabled)
+                assertEquals(SyncStatus.Failed, withoutKey.runNow("hevy", "hevy-me", now).status)
+                val disabled = withoutKey.updateConfig("hevy", "hevy-me", config.copy(enabled = false), now)
+                assertFalse(disabled.enabled)
+                assertEquals(checkpoint.checkpointAt, disabled.checkpoints.single().checkpointAt)
+                assertFailsWith<NotFoundException> { withoutKey.updateConfig("hevy", "hevy-me", config, now) }
+                assertFailsWith<NotFoundException> { withoutKey.getConfig("hevy", "missing") }
             }
         }
 
