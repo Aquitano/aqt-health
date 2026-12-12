@@ -262,7 +262,7 @@ class ProviderRecordCorrections {
         }
 
     // Unnamed readings can split or coalesce after a correction. Only the latest complete
-    // snapshot defines the set of IDs at that instant, including when rebuilding from the log.
+    // snapshot defines the IDs and contexts at that instant, including during replay.
     private fun obsoleteReadingIds(
         sourceInstanceId: Int,
         groupedIds: List<Int>,
@@ -275,21 +275,22 @@ class ProviderRecordCorrections {
                 SELECT DISTINCT snapshot_group, record_type FROM ingestion_records
                 WHERE id IN (${groupedIds.joinToString(",")})
             ), versions AS (
-                SELECT r.id, r.provider_record_id,
-                       max(r.id) OVER (PARTITION BY r.snapshot_group, r.record_type, r.provider_record_id) AS last_seen,
+                SELECT r.id, r.batch_id, r.provider_record_id,
+                       CASE WHEN r.record_type = 'scalar' THEN ${scalarContext("r")} END AS context,
                        max(r.id) FILTER (WHERE r.snapshot_group_complete) OVER (
                            PARTITION BY r.snapshot_group, r.record_type
                        ) AS latest_complete_id
                 FROM touched JOIN ingestion_records r USING (snapshot_group, record_type)
                 JOIN ingestion_batches b ON b.id = r.batch_id
                 WHERE b.source_instance_id = $sourceInstanceId AND b.status IN ('processed', 'received')
+            ), membership AS (
+                SELECT v.id, bool_or(v.batch_id = latest.batch_id OR v.id > v.latest_complete_id) OVER (
+                    PARTITION BY v.latest_complete_id, v.provider_record_id, v.context
+                ) AS present
+                FROM versions v
+                JOIN ingestion_records latest ON latest.id = v.latest_complete_id
             )
-            SELECT v.id FROM versions v
-            JOIN ingestion_records latest ON latest.id = v.latest_complete_id
-            WHERE v.last_seen < v.latest_complete_id AND NOT EXISTS (
-                SELECT 1 FROM ingestion_records member
-                WHERE member.batch_id = latest.batch_id AND member.provider_record_id = v.provider_record_id
-            )
+            SELECT id FROM membership WHERE NOT present
             """.trimIndent(),
             explicitStatementType = StatementType.SELECT,
         ) { rows ->

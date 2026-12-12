@@ -29,12 +29,17 @@ class GoogleHealthNormalizer(
 
     internal fun normalizeBatch(fetchResult: GoogleHealthFetchResult): ProviderFetchedBatch =
         when (fetchResult.dataType) {
-            GoogleHealthDataType.Height -> fetchResult.scalars(BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
-            GoogleHealthDataType.OxygenSaturation -> fetchResult.scalars(ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
-            GoogleHealthDataType.BloodGlucose -> fetchResult.scalars(ScalarMetricTypes.BLOOD_GLUCOSE, "bloodGlucoseMilligramsPerDeciliter")
-            GoogleHealthDataType.CoreBodyTemperature -> fetchResult.scalars(ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
-            GoogleHealthDataType.Vo2Max -> fetchResult.scalars(ScalarMetricTypes.VO2_MAX, "vo2Max")
-            GoogleHealthDataType.RunVo2Max -> fetchResult.scalars(ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
+            GoogleHealthDataType.HeartRate -> fetchResult.scalars(ScalarMetricTypes.HEART_RATE) { longOrNull("beatsPerMinute")?.toDouble() }
+            GoogleHealthDataType.Weight -> fetchResult.scalars(BodyMetricTypes.WEIGHT) { finiteDoubleOrNull("weightGrams")?.div(1000.0) }
+            GoogleHealthDataType.BodyFat -> fetchResult.scalars(BodyMetricTypes.BODY_FAT) { finiteDoubleOrNull("percentage")?.takeIf { it > 0.0 } }
+            GoogleHealthDataType.HeartRateVariability -> fetchResult.scalars(ScalarMetricTypes.HRV_RMSSD) { finiteDoubleOrNull("rootMeanSquareOfSuccessiveDifferencesMilliseconds") }
+            GoogleHealthDataType.RespiratoryRateSleepSummary -> fetchResult.scalars(ScalarMetricTypes.RESPIRATORY_RATE) { objOrNull("fullSleepStats")?.finiteDoubleOrNull("breathsPerMinute") }
+            GoogleHealthDataType.Height -> fetchResult.detailedScalars(BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
+            GoogleHealthDataType.OxygenSaturation -> fetchResult.detailedScalars(ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
+            GoogleHealthDataType.BloodGlucose -> fetchResult.detailedScalars(ScalarMetricTypes.BLOOD_GLUCOSE, "bloodGlucoseMilligramsPerDeciliter")
+            GoogleHealthDataType.CoreBodyTemperature -> fetchResult.detailedScalars(ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
+            GoogleHealthDataType.Vo2Max -> fetchResult.detailedScalars(ScalarMetricTypes.VO2_MAX, "vo2Max")
+            GoogleHealthDataType.RunVo2Max -> fetchResult.detailedScalars(ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
             else -> fetchResult.batch(normalizeDataPoints(fetchResult))
         }
 
@@ -117,17 +122,7 @@ class GoogleHealthNormalizer(
 
             GoogleHealthDataType.Sleep -> normalizeSleep(code, point, hasMainSleep)
 
-            GoogleHealthDataType.HeartRate -> listOfNotNull(normalizeHeartRate(code, point))
-
-            GoogleHealthDataType.Weight -> listOfNotNull(normalizeWeight(code, point))
-
-            GoogleHealthDataType.BodyFat -> listOfNotNull(normalizeBodyFat(code, point))
-
             GoogleHealthDataType.Exercise -> listOfNotNull(normalizeWorkout(code, point))
-
-            GoogleHealthDataType.HeartRateVariability -> listOfNotNull(normalizeHeartRateVariability(code, point))
-
-            GoogleHealthDataType.RespiratoryRateSleepSummary -> listOfNotNull(normalizeRespiratoryRate(code, point))
 
             GoogleHealthDataType.DailyRestingHeartRate,
             GoogleHealthDataType.DailyHeartRateVariability,
@@ -169,10 +164,16 @@ class GoogleHealthNormalizer(
         val group: String?,
     )
 
-    private fun GoogleHealthFetchResult.scalars(
+    private fun GoogleHealthFetchResult.detailedScalars(
         metric: String,
         key: String,
         divisor: Double = 1.0,
+    ) = scalars(metric, includeDetails = true) { finiteDoubleOrNull(key)?.div(divisor) }
+
+    private fun GoogleHealthFetchResult.scalars(
+        metric: String,
+        includeDetails: Boolean = false,
+        readValue: JsonObject.() -> Double?,
     ): ProviderFetchedBatch {
         val definition = checkNotNull(ScalarMetricRegistry.find(metric))
         val prefix = "${dataType.code}:"
@@ -182,34 +183,45 @@ class GoogleHealthNormalizer(
                 val body = point.objOrNull(dataType.field) ?: return@mapNotNull null
                 val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return@mapNotNull null
                 val name = point.recordName()
-                val value = body.finiteDoubleOrNull(key)?.div(divisor)
+                val value = body.readValue()
                 if (value == null || !definition.valueIsValid(value)) {
                     if (name == null) incomplete += at
                     return@mapNotNull null
                 }
                 val group = if (name == null) "$prefix$at:none" else null
-                Reading(ScalarSample(name ?: group, at, metric, value), point, group)
+                val context =
+                    when (dataType) {
+                        GoogleHealthDataType.HeartRate -> mapHeartRateContext(body.objOrNull("metadata")?.stringOrNull("motionContext"))
+                        GoogleHealthDataType.HeartRateVariability -> "unknown"
+                        GoogleHealthDataType.RespiratoryRateSleepSummary -> "sleep"
+                        else -> null
+                    }
+                Reading(ScalarSample(name ?: group, at, metric, value, context = context), point, group)
             }
         // A missing value can shift every fallback ID at this instant onto a different reading.
         val readings = if (incomplete.isEmpty()) candidates else candidates.filterNot { it.group != null && it.sample.measuredAt in incomplete }
         val samples = readings.map { it.sample }.withDistinctTimeKeys(prefix)
         // Identical scalar values can have distinct contexts. Sorted positions survive edits to the metadata.
         val details =
-            readings
-                .mapIndexed { index, (reading, point) ->
-                    DataPoint("${samples[index].providerRecordId}:detail", dataType.code, reading.measuredAt, data = point)
-                }.withDistinctTimeKeys(prefix) { position, _ -> position.toString() }
+            if (includeDetails) {
+                readings
+                    .mapIndexed { index, (reading, point) ->
+                        DataPoint("${samples[index].providerRecordId}:detail", dataType.code, reading.measuredAt, data = point)
+                    }.withDistinctTimeKeys(prefix) { position, _ -> position.toString() }
+            } else {
+                emptyList()
+            }
         val groups = mutableMapOf<String, SnapshotGroup>()
-        val records = ArrayList<IngestionRecord>(readings.size * 2)
+        val records = ArrayList<IngestionRecord>(samples.size + details.size)
         samples.forEachIndexed { index, sample ->
-            val detail = details[index]
+            val detail = details.getOrNull(index)
             records += sample
-            records += detail
+            if (detail != null) records += detail
             val reading = readings[index]
             if (reading.group != null) {
                 val group = SnapshotGroup(reading.group, complete = true)
                 groups[checkNotNull(sample.providerRecordId)] = group
-                groups[checkNotNull(detail.providerRecordId)] = group
+                if (detail != null) groups[checkNotNull(detail.providerRecordId)] = group
             }
         }
         return batch(records, groups, hasDeferredRecords = incomplete.isNotEmpty())
@@ -345,114 +357,6 @@ class GoogleHealthNormalizer(
                 remEpisodesCount = stageSummaries["REM"]?.nonNegativeLong("count")?.toInt(),
             )
         return record.takeIf { it.hasAnyMetric() }
-    }
-
-    private fun normalizeHeartRateVariability(
-        dataType: String,
-        point: JsonObject,
-    ): ScalarSample? {
-        val hrv = point.objOrNull("heartRateVariability") ?: return null
-        val measuredAt = hrv.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return null
-        val rmssd = hrv.finiteDoubleOrNull("rootMeanSquareOfSuccessiveDifferencesMilliseconds") ?: return null
-        if (rmssd <= 0.0 || rmssd > 500.0) return null
-        return ScalarSample(
-            providerRecordId = providerRecordId(dataType, point, measuredAt, null),
-            measuredAt = measuredAt,
-            metricType = ScalarMetricTypes.HRV_RMSSD,
-            value = rmssd,
-            context = "unknown",
-        )
-    }
-
-    private fun normalizeRespiratoryRate(
-        dataType: String,
-        point: JsonObject,
-    ): ScalarSample? {
-        val summary = point.objOrNull("respiratoryRateSleepSummary") ?: return null
-        val measuredAt = summary.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return null
-        val breathsPerMinute =
-            summary.objOrNull("fullSleepStats")?.finiteDoubleOrNull("breathsPerMinute") ?: return null
-        if (breathsPerMinute !in 5.0..80.0) return null
-        return ScalarSample(
-            providerRecordId = providerRecordId(dataType, point, measuredAt, null),
-            measuredAt = measuredAt,
-            metricType = ScalarMetricTypes.RESPIRATORY_RATE,
-            value = breathsPerMinute,
-            context = "sleep",
-        )
-    }
-
-    private fun normalizeHeartRate(
-        dataType: String,
-        point: JsonObject,
-    ): ScalarSample? {
-        val heartRate = point.objOrNull("heartRate") ?: return null
-        val sampleTime = heartRate.objOrNull("sampleTime") ?: return null
-        val measuredAt = sampleTime.stringOrNull("physicalTime") ?: return null
-        val bpm = heartRate.longOrNull("beatsPerMinute") ?: return null
-        if (bpm !in 25..250) return null
-        return ScalarSample(
-            providerRecordId =
-                providerRecordId(
-                    dataType,
-                    point,
-                    measuredAt,
-                    null,
-                ),
-            measuredAt = measuredAt,
-            metricType = ScalarMetricTypes.HEART_RATE,
-            value = bpm.toDouble(),
-            context =
-                mapHeartRateContext(
-                    heartRate.objOrNull("metadata")?.stringOrNull("motionContext"),
-                ),
-        )
-    }
-
-    private fun normalizeWeight(
-        dataType: String,
-        point: JsonObject,
-    ): ScalarSample? {
-        val weight = point.objOrNull("weight") ?: return null
-        val sampleTime = weight.objOrNull("sampleTime") ?: return null
-        val measuredAt = sampleTime.stringOrNull("physicalTime") ?: return null
-        val grams = weight.finiteDoubleOrNull("weightGrams") ?: return null
-        if (grams <= 0.0) return null
-        return ScalarSample(
-            providerRecordId =
-                providerRecordId(
-                    dataType,
-                    point,
-                    measuredAt,
-                    null,
-                ),
-            measuredAt = measuredAt,
-            metricType = BodyMetricTypes.WEIGHT,
-            value = grams / 1000.0,
-        )
-    }
-
-    private fun normalizeBodyFat(
-        dataType: String,
-        point: JsonObject,
-    ): ScalarSample? {
-        val bodyFat = point.objOrNull("bodyFat") ?: return null
-        val sampleTime = bodyFat.objOrNull("sampleTime") ?: return null
-        val measuredAt = sampleTime.stringOrNull("physicalTime") ?: return null
-        val percentage = bodyFat.finiteDoubleOrNull("percentage") ?: return null
-        if (percentage <= 0.0 || percentage > 100.0) return null
-        return ScalarSample(
-            providerRecordId =
-                providerRecordId(
-                    dataType,
-                    point,
-                    measuredAt,
-                    null,
-                ),
-            measuredAt = measuredAt,
-            metricType = BodyMetricTypes.BODY_FAT,
-            value = percentage,
-        )
     }
 
     /** Leaves out the payload, so a field Google adds later cannot turn the same reading into a new record. */
