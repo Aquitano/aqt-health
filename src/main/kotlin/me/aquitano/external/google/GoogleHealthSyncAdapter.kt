@@ -23,12 +23,22 @@ class GoogleHealthSyncAdapter(
 
     override fun alwaysRefresh(dataType: String): Boolean = GoogleHealthDataType.fromCode(dataType).fetch == GoogleHealthFetch.Current
 
-    override fun cacheDataType(dataType: String): String = if (dataType == GoogleHealthDataType.Activity.code) "activity:v2" else dataType
+    override fun cacheDataType(dataType: String): String =
+        when (GoogleHealthDataType.fromCode(dataType)) {
+            GoogleHealthDataType.Activity,
+            GoogleHealthDataType.Exercise,
+            GoogleHealthDataType.ExerciseTcx,
+            GoogleHealthDataType.NutritionLog,
+            GoogleHealthDataType.HydrationLog,
+            -> "$dataType:v2"
+
+            else -> dataType
+        }
 
     override fun windowing(dataType: String): SyncWindowing {
         val type = GoogleHealthDataType.fromCode(dataType)
         return when {
-            type == GoogleHealthDataType.Exercise || type == GoogleHealthDataType.ExerciseTcx -> SyncWindowing.ClippedUtcDays
+            type.isReconciledSession || type == GoogleHealthDataType.ExerciseTcx -> SyncWindowing.ClippedUtcDays
             type == GoogleHealthDataType.Electrocardiogram || type.fetch == GoogleHealthFetch.Current -> SyncWindowing.FullRange
             else -> SyncWindowing.UtcDays
         }

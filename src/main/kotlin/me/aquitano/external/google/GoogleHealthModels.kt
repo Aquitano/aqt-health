@@ -99,6 +99,7 @@ enum class GoogleHealthDataType(
 
     val scope = "https://www.googleapis.com/auth/googlehealth.$scope.readonly"
     val field = code.split('-').mapIndexed { index, part -> if (index == 0) part else part.replaceFirstChar(Char::uppercase) }.joinToString("")
+    val isReconciledSession = fetch == GoogleHealthFetch.Session && endpoint == GoogleHealthEndpoint.Reconcile
     private val filterField = "${code.replace('-', '_')}.${fetch.timeField}"
 
     fun filter(
@@ -108,8 +109,8 @@ enum class GoogleHealthDataType(
         if (this == Electrocardiogram) return """$filterField >= "$from""""
         if (!fetch.byDate) return """$filterField >= "$from" AND $filterField < "$to""""
         val (start, end) = civilDates(from, to)
-        // Exercise only accepts civil dates. A UTC day can include local starts on either adjacent date.
-        if (this == Exercise) return """$filterField >= "${start.minusDays(1)}" AND $filterField < "${end.plusDays(1)}""""
+        // A UTC window can include session starts on either adjacent local date.
+        if (isReconciledSession) return """$filterField >= "${start.minusDays(1)}" AND $filterField < "${end.plusDays(1)}""""
         return """$filterField >= "$start" AND $filterField < "$end""""
     }
 

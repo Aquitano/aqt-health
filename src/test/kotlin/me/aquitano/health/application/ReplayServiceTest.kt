@@ -50,6 +50,59 @@ import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
     @Test
+    fun lateGoogleResponsesCannotMoveAnEditedWorkoutAndTrackBackAcrossMidnight() = checkGoogleWorkoutMove(upgrade = false)
+
+    @Test
+    fun upgradingAfterATitleEditKeepsTheTrackOnTheNewDay() = checkGoogleWorkoutMove(upgrade = true)
+
+    private fun checkGoogleWorkoutMove(upgrade: Boolean) =
+        runBlocking {
+            val fixture = Fixture()
+            val id = "users/me/dataTypes/exercise/dataPoints/7"
+            val edited = "2026-04-20T00:10:00Z"
+            val original = "2026-04-19T23:50:00Z"
+            val query = "SELECT COUNT(*) FROM record_details WHERE start_at = '$edited'"
+
+            suspend fun ingest(
+                start: String,
+                updated: String,
+                title: String = "Run",
+            ) {
+                val end = Instant.parse(start).plusSeconds(1200).toString()
+                val workout = Workout(id, start, end, title, details = buildJsonObject { put("updateTime", updated) })
+                val track = DataPoint(id, "exercise-tcx", start, end, buildJsonObject { put("tcx", start) })
+                val changed = Instant.parse(updated)
+                for (record in listOf(workout, track)) {
+                    val type = if (record is Workout) "exercise" else "exercise-tcx"
+                    fixture.ingestionService.ingestBatch(
+                        IngestionBatchRequest("google_health", "watch", ingestedAt = end, sourcePayload = buildJsonObject {}, records = listOf(record)),
+                        fixture.clock.instant(),
+                        IngestionSnapshot("google_health:watch:$type:$start", updated, changesByRecordId = mapOf(id to changed)),
+                    )
+                }
+            }
+
+            suspend fun checkReplay() {
+                assertEquals(2, fixture.config.queryInt(query))
+                assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+                assertEquals(2, fixture.config.countRows("record_details"))
+                assertEquals(2, fixture.config.queryInt(query))
+            }
+
+            if (upgrade) ingest(original, "2026-04-20T01:00:00Z")
+            ingest(edited, "2026-04-20T02:00:00Z")
+            if (upgrade) {
+                ingest(edited, "2026-04-20T03:00:00Z", "Night run")
+                fixture.config.execute("UPDATE ingestion_records SET provider_changed_at = NULL")
+                val migration = ReplayServiceTest::class.java.getResource("/db/migration/V53__google_exercise_change_times.sql")
+                fixture.config.execute(checkNotNull(migration).readText())
+                checkReplay()
+            }
+            ingest(original, "2026-04-20T01:00:00Z")
+            checkReplay()
+        }
+
+    @Test
     fun anIdenticalDirectUploadSurvivesGoogleGroupCorrectionsAndReplay() =
         runBlocking {
             val fixture = Fixture()

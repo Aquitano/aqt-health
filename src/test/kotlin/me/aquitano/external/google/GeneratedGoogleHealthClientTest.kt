@@ -104,9 +104,41 @@ class GeneratedGoogleHealthClientTest {
         }
 
     @Test
+    fun nutritionAndHydrationUseTheExactUtcRangeAcrossCivilDates() =
+        runBlocking {
+            val fixture = Fixture()
+            val adapter = GoogleHealthSyncAdapter(fixture.client, GoogleHealthNormalizer())
+            val types = listOf(GoogleHealthDataType.NutritionLog, GoogleHealthDataType.HydrationLog)
+            val request = ProviderSyncRequest(from = fixture.from.plusSeconds(900), to = fixture.to, dataTypes = types.map { it.code })
+            for (item in adapter.plan(request)) {
+                val type = GoogleHealthDataType.fromCode(item.dataType)
+
+                fun entry(start: String) =
+                    dataPoint(
+                        """{"dataPointName":"$start","${type.field}":{"interval":{"startTime":"$start"}}}""",
+                    )
+                fixture.service.responses +=
+                    ReconcileDataPointsResponse
+                        .newBuilder()
+                        .addDataPoints(entry("2026-04-01T00:14:59Z"))
+                        .addDataPoints(entry("2026-03-31T17:15:00-07:00"))
+                        .addDataPoints(entry("2026-04-02T06:30:00+09:00"))
+                        .addDataPoints(entry("2026-04-02T00:00:00Z"))
+                        .build()
+
+                val logs = adapter.fetch("token", item).records.map { assertIs<DataPoint>(it) }
+                assertEquals(listOf("2026-04-01T00:15:00Z", "2026-04-01T21:30:00Z"), logs.map { it.startAt })
+                val field = "${item.dataType.replace('-', '_')}.interval.civil_start_time"
+                val query = fixture.service.requests.last()
+                assertEquals("""$field >= "2026-03-31" AND $field < "2026-04-03"""", query.filter)
+            }
+        }
+
+    @Test
     fun exerciseSyncUsesCivilDaysAndKeepsGpsSeparateFromTheWorkout() =
         runBlocking {
             val fixture = Fixture()
+            val updated = Instant.parse("2026-04-03T02:10:00.123456Z")
 
             fun workout(
                 id: Int,
@@ -115,7 +147,8 @@ class GeneratedGoogleHealthClientTest {
                 """
                 {"dataPointName":"users/me/dataTypes/exercise/dataPoints/$id","exercise":{
                   "interval":{"startTime":"$start","endTime":"${Instant.parse(start).plusSeconds(3600)}"},
-                  "exerciseType":"RUNNING","displayName":"Night run","exerciseMetadata":{"hasGps":true}
+                  "exerciseType":"RUNNING","displayName":"Night run","exerciseMetadata":{"hasGps":true},
+                  "updateTime":"$updated"
                 }}
                 """,
             )
@@ -140,8 +173,10 @@ class GeneratedGoogleHealthClientTest {
                 val adapter = GoogleHealthSyncAdapter(client, GoogleHealthNormalizer())
                 val request = ProviderSyncRequest(from = fixture.from.plusSeconds(900), to = fixture.to.minusSeconds(30), dataTypes = listOf("exercise", "exercise-tcx"))
                 val (exercise, tcx) = adapter.plan(request)
-                val sessions = adapter.fetch("token", exercise).records.map { assertIs<Workout>(it) }
+                val workoutBatch = adapter.fetch("token", exercise)
+                val sessions = workoutBatch.records.map { assertIs<Workout>(it) }
                 assertEquals(listOf("2026-04-01T00:15:00Z", "2026-04-01T21:30:00Z"), sessions.map { it.startAt })
+                assertEquals(sessions.associate { it.providerRecordId to updated }, workoutBatch.changesByRecordId)
                 assertEquals("Night run", sessions.first().title)
                 assertEquals(
                     25,
@@ -155,7 +190,9 @@ class GeneratedGoogleHealthClientTest {
                         .single()
                         .filter,
                 )
-                val routes = adapter.fetch("token", tcx).records.map { assertIs<DataPoint>(it) }
+                val routeBatch = adapter.fetch("token", tcx)
+                val routes = routeBatch.records.map { assertIs<DataPoint>(it) }
+                assertEquals(workoutBatch.changesByRecordId, routeBatch.changesByRecordId)
                 assertEquals(sessions.map { it.providerRecordId }, routes.map { it.providerRecordId })
                 assertEquals(sessions.map { it.startAt }, routes.map { it.startAt })
                 assertEquals(listOf(2, 3).map { "/v4/users/me/dataTypes/exercise/dataPoints/$it:exportExerciseTcx" }, tracks)

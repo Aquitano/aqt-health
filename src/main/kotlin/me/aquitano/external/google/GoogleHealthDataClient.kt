@@ -119,6 +119,7 @@ class GoogleHealthDataClient(
                     put("dataPointName", name)
                     putJsonObject(type.field) {
                         put("interval", exercise.objOrNull("interval") ?: invalidResponse())
+                        exercise["updateTime"]?.let { put("updateTime", it) }
                         put("tcx", tcx)
                     }
                 }

@@ -336,6 +336,8 @@ curl -X POST http://localhost:8080/api/v2/providers/google-health/sync-jobs \
 
 By default the job reads the past seven days for all granted types. Most types use one-day UTC windows. Manual jobs reuse completed measurement windows. Scheduled runs refresh them. Account snapshots always refresh. Use `aqt-health sync google-health dataTypes=exercise,weight` for a smaller job. For a backfill, pass both `from` and `to` as UTC timestamps, up to 1,095 days per job.
 
+For workouts, GPS tracks, meals and hydration, a backfill includes entries that start at or after `from` and before `to` in UTC. This includes entries whose local date falls on the previous or next day. When Google supplies a workout edit time, the server uses it to keep a late response from moving the workout or its track back to an earlier date.
+
 If an unnamed measurement has an invalid value, the server waits for a complete set of unnamed readings of that type at that timestamp. Other timestamps and readings with Google IDs still sync. Even if a scheduled run found the invalid value, retrying the same backfill fetches that type and UTC day from Google again.
 
 - `exercise` adds workouts with Google's session metrics, splits and events. With location and fitness access, `exercise-tcx` stores [GPS tracks](https://developers.google.com/health/data-types/workouts) separately under the same provider record ID.

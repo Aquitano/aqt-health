@@ -57,8 +57,13 @@ class ProviderRecordCorrections {
 
         val providerCode = normalizeProviderCode(provider)
 
-        // A bounded Hevy backfill can arrive after a later edit or deletion has already synced.
-        fun version(alias: String) = if (providerCode == "hevy") "(COALESCE($alias.provider_changed_at, $alias.created_at), $alias.id)" else "$alias.id"
+        // A workout can move between days. A response without a Google edit time must not undo a dated edit.
+        fun version(alias: String) =
+            when (providerCode) {
+                "hevy" -> "(COALESCE($alias.provider_changed_at, $alias.created_at), $alias.id)"
+                "google_health" -> "(COALESCE($alias.provider_changed_at, '-infinity'::timestamptz), $alias.id)"
+                else -> "$alias.id"
+            }
 
         val googleStepIds =
             if (providerCode == "google_health") {

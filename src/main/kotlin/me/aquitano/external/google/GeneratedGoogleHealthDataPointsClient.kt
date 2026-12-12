@@ -98,8 +98,14 @@ class GeneratedGoogleHealthClient(
             val response = callUpstream(dataType) { service.reconcileDataPoints(request) }
             val pageDataPoints =
                 response.dataPointsList.mapNotNull { point ->
-                    if (dataType == GoogleHealthDataType.Exercise) {
-                        val interval = point.exercise.interval
+                    val interval =
+                        when (dataType) {
+                            GoogleHealthDataType.Exercise -> point.exercise.interval
+                            GoogleHealthDataType.NutritionLog -> point.nutritionLog.interval
+                            GoogleHealthDataType.HydrationLog -> point.hydrationLog.interval
+                            else -> null
+                        }
+                    if (interval != null) {
                         if (!interval.hasStartTime()) return@mapNotNull null
                         val start = interval.startTime.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) }
                         if (start < from || start >= to) return@mapNotNull null

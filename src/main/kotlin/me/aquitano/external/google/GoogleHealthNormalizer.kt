@@ -18,6 +18,7 @@ import me.aquitano.health.shared.primitiveOrNull
 import me.aquitano.health.shared.stringOrNull
 import java.security.MessageDigest
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.util.HexFormat
 import kotlin.math.roundToInt
@@ -29,6 +30,7 @@ class GoogleHealthNormalizer(
 
     internal fun normalizeBatch(fetchResult: GoogleHealthFetchResult): ProviderFetchedBatch =
         when (fetchResult.dataType) {
+            GoogleHealthDataType.Exercise, GoogleHealthDataType.ExerciseTcx -> fetchResult.workoutBatch()
             GoogleHealthDataType.HeartRate -> fetchResult.scalars(ScalarMetricTypes.HEART_RATE) { longOrNull("beatsPerMinute")?.toDouble() }
             GoogleHealthDataType.Weight -> fetchResult.scalars(BodyMetricTypes.WEIGHT) { finiteDoubleOrNull("weightGrams")?.div(1000.0) }
             GoogleHealthDataType.BodyFat -> fetchResult.scalars(BodyMetricTypes.BODY_FAT) { finiteDoubleOrNull("percentage")?.takeIf { it > 0.0 } }
@@ -47,7 +49,28 @@ class GoogleHealthNormalizer(
         records: List<IngestionRecord>,
         groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
         hasDeferredRecords: Boolean = false,
-    ) = ProviderFetchedBatch(JsonArray(pages.map { it.toJson() }), dataPoints, records, groupsByRecordId, hasDeferredRecords = hasDeferredRecords)
+        changesByRecordId: Map<String, Instant> = emptyMap(),
+    ) = ProviderFetchedBatch(JsonArray(pages.map { it.toJson() }), dataPoints, records, groupsByRecordId, changesByRecordId, hasDeferredRecords)
+
+    private fun GoogleHealthFetchResult.workoutBatch(): ProviderFetchedBatch {
+        val changes = mutableMapOf<String, Instant>()
+        val latest = mutableMapOf<String, IngestionRecord>()
+        for (record in normalizeDataPoints(this)) {
+            val id = checkNotNull(record.providerRecordId)
+            val body =
+                when (record) {
+                    is Workout -> record.details
+                    is DataPoint -> record.data.objOrNull(dataType.field)
+                    else -> error("Unexpected exercise record")
+                }
+            val updated = body?.stringOrNull("updateTime")?.let(Instant::parse)
+            val previous = changes[id]
+            if (previous != null && (updated == null || updated < previous)) continue
+            if (updated != null) changes[id] = updated
+            latest[id] = record
+        }
+        return batch(latest.values.toList(), changesByRecordId = changes)
+    }
 
     private fun normalizeDataPoints(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
         if (fetchResult.dataType.fetch == GoogleHealthFetch.Current) {
