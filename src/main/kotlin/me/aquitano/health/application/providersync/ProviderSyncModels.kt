@@ -6,6 +6,7 @@ import me.aquitano.health.api.dto.IngestionRecord
 import me.aquitano.health.domain.BatchStatus
 import me.aquitano.health.domain.IngestionSnapshot
 import me.aquitano.health.domain.ProviderAccountStatus
+import me.aquitano.health.domain.SnapshotGroup
 import java.time.Instant
 
 data class SyncAccount(
@@ -41,6 +42,7 @@ data class ProviderFetchedBatch(
     val pages: JsonArray,
     val sourceRecords: List<JsonObject>,
     val records: List<IngestionRecord>,
+    val groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
 )
 
 data class ExistingProviderBatch(

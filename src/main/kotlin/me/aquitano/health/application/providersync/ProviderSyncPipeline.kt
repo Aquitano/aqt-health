@@ -179,7 +179,7 @@ class ProviderSyncPipeline(
                 }
 
                 val records = fetched.records.collapseDuplicateProviderRecordIds()
-                val snapshot = IngestionSnapshot(windowKey, fetched.copy(records = records).contentHash())
+                val snapshot = IngestionSnapshot(windowKey, fetched.copy(records = records).contentHash(), fetched.groupsByRecordId)
                 if (refresh) {
                     store
                         .reusableBatchId(sourceInstanceId, windowKey, snapshot.contentHash)

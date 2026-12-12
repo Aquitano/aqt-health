@@ -2,11 +2,13 @@ package me.aquitano.external.google
 
 import kotlinx.serialization.json.*
 import me.aquitano.health.api.dto.*
+import me.aquitano.health.application.providersync.ProviderFetchedBatch
 import me.aquitano.health.domain.BodyMetricTypes
 import me.aquitano.health.domain.DailyMetricRegistry
 import me.aquitano.health.domain.DailyMetricTypes
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.domain.ScalarMetricTypes
+import me.aquitano.health.domain.SnapshotGroup
 import me.aquitano.health.domain.roundToScalarPrecision
 import me.aquitano.health.shared.AppJson
 import me.aquitano.health.shared.doubleOrNull
@@ -23,7 +25,9 @@ import kotlin.math.roundToInt
 class GoogleHealthNormalizer(
     private val clock: Clock = Clock.systemUTC(),
 ) {
-    fun normalize(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> =
+    fun normalize(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> = normalizeBatch(fetchResult).records
+
+    internal fun normalizeBatch(fetchResult: GoogleHealthFetchResult): ProviderFetchedBatch =
         when (fetchResult.dataType) {
             GoogleHealthDataType.Height -> fetchResult.scalars(BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
             GoogleHealthDataType.OxygenSaturation -> fetchResult.scalars(ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
@@ -31,8 +35,13 @@ class GoogleHealthNormalizer(
             GoogleHealthDataType.CoreBodyTemperature -> fetchResult.scalars(ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
             GoogleHealthDataType.Vo2Max -> fetchResult.scalars(ScalarMetricTypes.VO2_MAX, "vo2Max")
             GoogleHealthDataType.RunVo2Max -> fetchResult.scalars(ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
-            else -> normalizeDataPoints(fetchResult)
+            else -> fetchResult.batch(normalizeDataPoints(fetchResult))
         }
+
+    private fun GoogleHealthFetchResult.batch(
+        records: List<IngestionRecord>,
+        groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
+    ) = ProviderFetchedBatch(JsonArray(pages.map { it.toJson() }), dataPoints, records, groupsByRecordId)
 
     private fun normalizeDataPoints(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
         if (fetchResult.dataType.fetch == GoogleHealthFetch.Current) {
@@ -153,35 +162,54 @@ class GoogleHealthNormalizer(
         )
     }
 
+    private data class Reading(
+        val sample: ScalarSample,
+        val point: JsonObject,
+        val group: String?,
+    )
+
     private fun GoogleHealthFetchResult.scalars(
         metric: String,
         key: String,
         divisor: Double = 1.0,
-    ): List<IngestionRecord> {
+    ): ProviderFetchedBatch {
         val definition = checkNotNull(ScalarMetricRegistry.find(metric))
+        val prefix = "${dataType.code}:"
+        val incomplete = hashSetOf<String>()
         val readings =
             dataPoints.mapNotNull { point ->
                 val body = point.objOrNull(dataType.field) ?: return@mapNotNull null
                 val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return@mapNotNull null
-                val value = body.finiteDoubleOrNull(key)?.div(divisor) ?: return@mapNotNull null
-                if (!definition.valueIsValid(value)) return@mapNotNull null
-                val id = providerRecordId(dataType.code, point, at, null)
-                ScalarSample(id, at, metric, value) to point
+                val name = point.recordName()
+                val value = body.finiteDoubleOrNull(key)?.div(divisor)
+                if (value == null || !definition.valueIsValid(value)) {
+                    if (name == null) incomplete += at
+                    return@mapNotNull null
+                }
+                val group = if (name == null) "$prefix$at:none" else null
+                Reading(ScalarSample(name ?: group, at, metric, value), point, group)
             }
-        val prefix = "${dataType.code}:"
-        val samples = readings.map { it.first }.withDistinctTimeKeys(prefix)
+        val samples = readings.map { it.sample }.withDistinctTimeKeys(prefix)
         // Identical scalar values can have distinct contexts. Sorted positions survive edits to the metadata.
         val details =
             readings
                 .mapIndexed { index, (reading, point) ->
                     DataPoint("${samples[index].providerRecordId}:detail", dataType.code, reading.measuredAt, data = point)
                 }.withDistinctTimeKeys(prefix) { position, _ -> position.toString() }
-        return buildList(readings.size * 2) {
-            samples.forEachIndexed { index, sample ->
-                add(sample)
-                add(details[index])
+        val groups = mutableMapOf<String, SnapshotGroup>()
+        val records = ArrayList<IngestionRecord>(readings.size * 2)
+        samples.forEachIndexed { index, sample ->
+            val detail = details[index]
+            records += sample
+            records += detail
+            val reading = readings[index]
+            if (reading.group != null) {
+                val group = SnapshotGroup(reading.group, reading.sample.measuredAt !in incomplete)
+                groups[checkNotNull(sample.providerRecordId)] = group
+                groups[checkNotNull(detail.providerRecordId)] = group
             }
         }
+        return batch(records, groups)
     }
 
     private fun normalizeDetail(
@@ -430,10 +458,9 @@ class GoogleHealthNormalizer(
         point: JsonObject,
         startOrMeasuredAt: String,
         endAt: String?,
-    ): String =
-        point.stringOrNull("dataPointName")?.takeIf { it.isNotBlank() }
-            ?: point.stringOrNull("name")?.takeIf { it.isNotBlank() }
-            ?: "$dataType:$startOrMeasuredAt:${endAt ?: "none"}"
+    ): String = point.recordName() ?: "$dataType:$startOrMeasuredAt:${endAt ?: "none"}"
+
+    private fun JsonObject.recordName(): String? = stringOrNull("dataPointName")?.takeIf { it.isNotBlank() } ?: stringOrNull("name")?.takeIf { it.isNotBlank() }
 
     private fun normalizeDailyMetrics(
         dataType: GoogleHealthDataType,

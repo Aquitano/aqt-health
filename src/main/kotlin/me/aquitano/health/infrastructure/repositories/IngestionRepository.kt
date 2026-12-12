@@ -5,6 +5,7 @@ import me.aquitano.health.domain.HealthRecord
 import me.aquitano.health.domain.IngestionSnapshot
 import me.aquitano.health.domain.NewIngestionRecord
 import me.aquitano.health.domain.RequestValidationException
+import me.aquitano.health.domain.SnapshotGroup
 import me.aquitano.health.domain.ValidationIssue
 import me.aquitano.health.domain.ValidationIssueCodes
 import me.aquitano.health.infrastructure.database.tables.IngestionBatchAliasesTable
@@ -247,6 +248,7 @@ class IngestionRepository {
         batchId: Int,
         records: List<NewIngestionRecord>,
         now: Instant,
+        groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
     ): List<IngestionRecordRef> {
         val refs = records.zip(reserveRecordIds(records.size))
         refs.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
@@ -255,6 +257,9 @@ class IngestionRepository {
                 this[IngestionRecordsTable.batchId] = batchId
                 this[IngestionRecordsTable.recordType] = inserted.record.recordType
                 this[IngestionRecordsTable.providerRecordId] = inserted.record.providerRecordId
+                val group = groupsByRecordId[inserted.record.providerRecordId]
+                this[IngestionRecordsTable.snapshotGroup] = group?.key
+                this[IngestionRecordsTable.snapshotGroupComplete] = group?.complete
                 this[IngestionRecordsTable.normalizedRecordJson] = inserted.normalizedJson
                 this[IngestionRecordsTable.recordStartAt] = inserted.record.recordStartAt?.toDbTimestamp()
                 this[IngestionRecordsTable.recordEndAt] = inserted.record.recordEndAt?.toDbTimestamp()

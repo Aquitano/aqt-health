@@ -1,6 +1,5 @@
 package me.aquitano.external.google
 
-import kotlinx.serialization.json.JsonArray
 import me.aquitano.health.application.providersync.PROVIDER_REQUEST_INTERVAL
 import me.aquitano.health.application.providersync.ProviderFetchedBatch
 import me.aquitano.health.application.providersync.ProviderSyncAdapter
@@ -53,11 +52,7 @@ class GoogleHealthSyncAdapter(
                 item.to,
                 item.pageSize?.coerceAtMost(dataType.maxPageSize) ?: dataType.maxPageSize,
             )
-        return ProviderFetchedBatch(
-            pages = JsonArray(result.pages.map { it.toJson() }),
-            sourceRecords = result.dataPoints,
-            records = normalizer.normalize(result),
-        )
+        return normalizer.normalizeBatch(result)
     }
 
     override fun isUnauthorized(error: Throwable): Boolean = error is GoogleHealthUnauthorizedException

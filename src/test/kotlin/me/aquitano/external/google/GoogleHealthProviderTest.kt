@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.application.HealthProviderRegistry
+import me.aquitano.health.application.MetricCatalogBootstrap
 import me.aquitano.health.application.ProviderWorkflowService
 import me.aquitano.health.application.providersync.RefreshedTokenSet
 import me.aquitano.health.domain.ConflictException
@@ -215,6 +216,48 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
                         "('weight', 'body_fat', 'muscle', 'water', 'visceral_fat')",
                 ),
             )
+        }
+
+    @Test
+    fun refreshingUnnamedReadingsReplacesObsoleteValuesAndDetailsAtTheSameInstant() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.BloodGlucose
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code), refresh = true)
+
+            fun reading(
+                glucose: Int,
+                meal: String,
+            ) = buildJsonObject {
+                putJsonObject("bloodGlucose") {
+                    putJsonObject("sampleTime") { put("physicalTime", "2026-04-01T08:30:00Z") }
+                    put("bloodGlucoseMilligramsPerDeciliter", glucose)
+                    put("mealType", meal)
+                }
+            }
+
+            suspend fun refresh(vararg points: JsonObject) {
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points.toList()))
+                fixture.provider.sync(request, fixture.now)
+            }
+
+            val breakfast = reading(95, "BREAKFAST")
+            val lunch = reading(95, "LUNCH")
+            refresh(breakfast, lunch)
+            refresh(reading(100, "LUNCH"), breakfast)
+            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(195, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            refresh(lunch, breakfast)
+            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
+            refresh(breakfast, reading(105, "DINNER"), reading(-1, "LUNCH"))
+            assertEquals(3, fixture.databaseConfig.countRows("record_details"))
+            refresh(breakfast)
+            assertEquals(1, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
         }
 
     @Test

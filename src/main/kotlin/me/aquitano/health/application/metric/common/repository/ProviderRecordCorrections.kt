@@ -64,6 +64,7 @@ class ProviderRecordCorrections {
                 emptySet()
             }
         val eligibleIds = hashSetOf<Int>()
+        val groupedIds = mutableListOf<Int>()
         val acceptedGoogleStepIds = hashSetOf<Int>()
         val googleStepDecisions = mutableMapOf<Int, Boolean>()
         val googleStepPriorities = mutableMapOf<Int, Int>()
@@ -89,7 +90,7 @@ class ProviderRecordCorrections {
                 }
             transaction.exec(
                 """
-                SELECT incoming.id, incoming.google_step_projection_accepted AS step_accepted,
+                SELECT incoming.id, incoming.snapshot_group IS NOT NULL AS grouped, incoming.google_step_projection_accepted AS step_accepted,
                        previous_step.accepted AS previous_step_accepted,
                        COALESCE(incoming.google_step_allocation_priority_record_id,
                            CASE WHEN previous_step.accepted AND previous_step.unchanged THEN previous_step.priority END,
@@ -111,6 +112,7 @@ class ProviderRecordCorrections {
             ) { rows ->
                 while (rows.next()) {
                     val id = rows.getInt("id")
+                    if (rows.getBoolean("grouped")) groupedIds += id
                     if (id in googleStepIds) {
                         val decision = rows.getObject("step_accepted") as Boolean?
                         if (decision == false) continue
@@ -126,6 +128,13 @@ class ProviderRecordCorrections {
 
         val replacedSpans = mutableListOf<ReplacedRecordSpan>()
         val replacedScalars = mutableListOf<ScalarSampleTouch>()
+        val obsolete = obsoleteReadingIds(sourceInstanceId, groupedIds)
+        eligibleIds.removeAll(obsolete)
+        obsolete.chunked(CHUNK_SIZE).forEach { chunk ->
+            val filter = "ingestion_record_id IN (${chunk.joinToString(",")})"
+            transaction.exec("DELETE FROM record_details WHERE $filter")
+            replacedScalars += deleteScalarSamples(filter)
+        }
         val retainedSamples = mutableListOf<ScalarSampleWrite>()
         val series =
             buildMap {
@@ -213,18 +222,14 @@ class ProviderRecordCorrections {
                     if (deleteIds.isNotEmpty()) {
                         // Reinsert through the normal writer. Child sleep stages and canonical step
                         // rows cascade, and a changed step ID invalidates prepared derived output.
-                        val delete = "DELETE FROM ${projection.table} WHERE id IN (${deleteIds.joinToString(",")})"
+                        val filter = "id IN (${deleteIds.joinToString(",")})"
                         if (recordType == RecordTypes.SCALAR) {
-                            transaction.exec("$delete RETURNING metric_type, measured_at", explicitStatementType = StatementType.SELECT) { rows ->
-                                while (rows.next()) {
-                                    replacedScalars += ScalarSampleTouch(rows.getString("metric_type"), rows.getTimestamp("measured_at").toInstant())
-                                }
-                            }
+                            replacedScalars += deleteScalarSamples(filter)
                         } else {
                             if (recordType == RecordTypes.DATA_POINT) {
                                 replacedScalars += deleteSeriesSamples(RecordDetails.id inList deleteIds.map(Long::toInt))
                             }
-                            transaction.exec(delete)
+                            transaction.exec("DELETE FROM ${projection.table} WHERE $filter")
                         }
                     }
                 }
@@ -239,6 +244,49 @@ class ProviderRecordCorrections {
             replacedScalars,
             retainedSamples,
         )
+    }
+
+    private fun deleteScalarSamples(filter: String): List<ScalarSampleTouch> =
+        buildList {
+            TransactionManager.current().exec("DELETE FROM scalar_samples WHERE $filter RETURNING metric_type, measured_at", explicitStatementType = StatementType.SELECT) { rows ->
+                while (rows.next()) add(ScalarSampleTouch(rows.getString("metric_type"), rows.getTimestamp("measured_at").toInstant()))
+            }
+        }
+
+    // Unnamed readings can split or coalesce after a correction. Only the latest complete
+    // snapshot defines the set of IDs at that instant, including when rebuilding from the log.
+    private fun obsoleteReadingIds(
+        sourceInstanceId: Int,
+        groupedIds: List<Int>,
+    ): Set<Int> {
+        if (groupedIds.isEmpty()) return emptySet()
+        val obsolete = hashSetOf<Int>()
+        TransactionManager.current().exec(
+            """
+            WITH touched AS (
+                SELECT DISTINCT snapshot_group, record_type FROM ingestion_records
+                WHERE id IN (${groupedIds.joinToString(",")})
+            ), versions AS (
+                SELECT r.id, r.provider_record_id,
+                       max(r.id) FILTER (WHERE r.snapshot_group_complete) OVER (
+                           PARTITION BY r.snapshot_group, r.record_type
+                       ) AS latest_complete_id
+                FROM touched JOIN ingestion_records r USING (snapshot_group, record_type)
+                JOIN ingestion_batches b ON b.id = r.batch_id
+                WHERE b.source_instance_id = $sourceInstanceId AND b.status IN ('processed', 'received')
+            )
+            SELECT v.id FROM versions v
+            JOIN ingestion_records latest ON latest.id = v.latest_complete_id
+            WHERE v.id < v.latest_complete_id AND NOT EXISTS (
+                SELECT 1 FROM ingestion_records member
+                WHERE member.batch_id = latest.batch_id AND member.provider_record_id = v.provider_record_id
+            )
+            """.trimIndent(),
+            explicitStatementType = StatementType.SELECT,
+        ) { rows ->
+            while (rows.next()) obsolete += rows.getInt("id")
+        }
+        return obsolete
     }
 
     fun recordGoogleStepDecisions(

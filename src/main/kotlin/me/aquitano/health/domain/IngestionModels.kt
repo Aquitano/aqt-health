@@ -6,6 +6,13 @@ import java.time.Instant
 data class IngestionSnapshot(
     val windowKey: String,
     val contentHash: String,
+    val groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
+)
+
+/** Only complete groups can retire IDs missing from a subsequent fetch. */
+data class SnapshotGroup(
+    val key: String,
+    val complete: Boolean,
 )
 
 data class ValidatedIngestionBatch(
