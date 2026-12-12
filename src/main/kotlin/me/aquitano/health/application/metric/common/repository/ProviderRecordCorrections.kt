@@ -94,25 +94,27 @@ class ProviderRecordCorrections {
                        previous_step.accepted AS previous_step_accepted,
                        COALESCE(incoming.google_step_allocation_priority_record_id,
                            CASE WHEN previous_step.accepted AND previous_step.unchanged THEN previous_step.priority END,
-                           incoming.id) AS step_priority
+                           incoming.id) AS step_priority,
+                       EXISTS (
+                           SELECT 1 FROM ingestion_records newer
+                           JOIN ingestion_batches batch ON batch.id = newer.batch_id
+                           WHERE newer.provider_record_id = incoming.provider_record_id
+                             AND newer.record_type = incoming.record_type
+                             AND newer.id > incoming.id
+                             AND batch.source_instance_id = $sourceInstanceId
+                             AND batch.status = 'processed'
+                             AND ${sameRecordIdentity("newer", "incoming")}
+                       ) AS superseded
                 FROM ingestion_records incoming
                 $priorStep
                 WHERE incoming.id IN ($ids)
-                  AND NOT EXISTS (
-                    SELECT 1 FROM ingestion_records newer
-                    JOIN ingestion_batches batch ON batch.id = newer.batch_id
-                    WHERE newer.provider_record_id = incoming.provider_record_id
-                      AND newer.record_type = incoming.record_type
-                      AND newer.id > incoming.id
-                      AND batch.source_instance_id = $sourceInstanceId
-                      AND batch.status = 'processed'
-                      AND ${sameRecordIdentity("newer", "incoming")}
-                  )
                 """.trimIndent(),
             ) { rows ->
                 while (rows.next()) {
                     val id = rows.getInt("id")
+                    // A later partial refresh can supersede each value without replacing the complete group.
                     if (rows.getBoolean("grouped")) groupedIds += id
+                    if (rows.getBoolean("superseded")) continue
                     if (id in googleStepIds) {
                         val decision = rows.getObject("step_accepted") as Boolean?
                         if (decision == false) continue
@@ -187,7 +189,7 @@ class ProviderRecordCorrections {
                                projection.ingestion_record_id,
                                projection.${projection.startColumn} AS previous_start,
                                ${projection.endColumn?.let { "projection.$it" } ?: "NULL::timestamptz"} AS previous_end,
-                               $unchanged AS unchanged
+                               ($unchanged) AND previous.snapshot_group IS NOT DISTINCT FROM incoming.snapshot_group AS unchanged
                         FROM ${projection.table} projection
                         JOIN ingestion_records incoming
                           ON incoming.provider_record_id = projection.provider_record_id
@@ -268,6 +270,7 @@ class ProviderRecordCorrections {
                 WHERE id IN (${groupedIds.joinToString(",")})
             ), versions AS (
                 SELECT r.id, r.provider_record_id,
+                       max(r.id) OVER (PARTITION BY r.snapshot_group, r.record_type, r.provider_record_id) AS last_seen,
                        max(r.id) FILTER (WHERE r.snapshot_group_complete) OVER (
                            PARTITION BY r.snapshot_group, r.record_type
                        ) AS latest_complete_id
@@ -277,7 +280,7 @@ class ProviderRecordCorrections {
             )
             SELECT v.id FROM versions v
             JOIN ingestion_records latest ON latest.id = v.latest_complete_id
-            WHERE v.id < v.latest_complete_id AND NOT EXISTS (
+            WHERE v.last_seen < v.latest_complete_id AND NOT EXISTS (
                 SELECT 1 FROM ingestion_records member
                 WHERE member.batch_id = latest.batch_id AND member.provider_record_id = v.provider_record_id
             )

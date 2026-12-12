@@ -20,10 +20,12 @@ import me.aquitano.health.api.dto.StepInterval
 import me.aquitano.health.api.dto.StepIntervalDeletion
 import me.aquitano.health.api.dto.Workout
 import me.aquitano.health.api.dto.WorkoutDeletion
+import me.aquitano.health.domain.IngestionSnapshot
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ReplayJobStatus
 import me.aquitano.health.domain.ReplayScope
 import me.aquitano.health.domain.RequestValidationException
+import me.aquitano.health.domain.SnapshotGroup
 import me.aquitano.health.infrastructure.config.DatabaseConfig
 import me.aquitano.health.infrastructure.repositories.IngestionRepository
 import me.aquitano.health.infrastructure.repositories.PendingDerivedRebuildRepository
@@ -47,6 +49,37 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
+    @Test
+    fun anIdenticalDirectUploadSurvivesGoogleGroupCorrectionsAndReplay() =
+        runBlocking {
+            val fixture = Fixture()
+            val at = "2026-04-19T10:00:00Z"
+            val group = SnapshotGroup("blood-glucose:$at:none", complete = true)
+            val first = DataPoint("${group.key}:detail", "blood-glucose", at, data = buildJsonObject {})
+            val second = first.copy(providerRecordId = "${first.providerRecordId}:1")
+
+            suspend fun ingest(
+                records: List<DataPoint>,
+                sync: Boolean,
+            ) {
+                val snapshot = if (sync) IngestionSnapshot("window", "hash", records.associate { it.providerRecordId to group }) else null
+                fixture.ingestionService.ingestBatch(
+                    IngestionBatchRequest("google_health", "watch", ingestedAt = at, sourcePayload = buildJsonObject {}, records = records),
+                    Instant.parse(at),
+                    snapshot,
+                )
+            }
+
+            ingest(listOf(first, second), sync = true)
+            ingest(listOf(second), sync = false)
+            ingest(listOf(first), sync = true)
+            val query = "SELECT string_agg(provider_record_id, ',' ORDER BY provider_record_id) FROM record_details"
+            val before = fixture.config.queryString(query)
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+            assertEquals(before, fixture.config.queryString(query))
+            assertEquals("${first.providerRecordId},${second.providerRecordId}", before)
+        }
+
     @Test
     fun anAndroidBackupCanClearStepsAndThenRestoreTheOriginalCount() =
         runBlocking {
