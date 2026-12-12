@@ -22,24 +22,31 @@ class GoogleHealthNormalizerTest {
     private val normalizer = GoogleHealthNormalizer()
 
     @Test
-    fun aCorrectedGlucoseReadingReplacesTheDetailEvenWhenMealContextDisappears() {
-        fun reading(metadata: String) =
-            normalize(
-                GoogleHealthDataType.BloodGlucose,
-                """
-                {"dataPointName":"glucose-1","bloodGlucose":{
-                  "sampleTime":{"physicalTime":"2026-04-01T08:30:00Z"},
-                  "bloodGlucoseMilligramsPerDeciliter":95$metadata
-                }}
-                """,
-            )
+    fun glucoseDetailsKeepTheirSampleIdsWhenMealContextDisappearsAtASharedTimestamp() {
+        fun reading(
+            glucose: Int,
+            metadata: String = "",
+        ) = dataPointJson(
+            """
+            {"bloodGlucose":{
+              "sampleTime":{"physicalTime":"2026-04-01T08:30:00Z"},
+              "bloodGlucoseMilligramsPerDeciliter":$glucose$metadata
+            }}
+            """,
+        )
 
-        val original = reading(""","mealType":"BREAKFAST"""")
-        val corrected = reading("")
-        val detail = assertIs<DataPoint>(corrected.last())
-        assertEquals(original.first(), assertIs<ScalarSample>(corrected.first()))
-        assertEquals(assertIs<DataPoint>(original.last()).providerRecordId, detail.providerRecordId)
-        assertTrue("mealType" !in detail.data.getValue("bloodGlucose").jsonObject)
+        fun records(vararg points: JsonObject) = normalizer.normalize(GoogleHealthFetchResult(GoogleHealthDataType.BloodGlucose, emptyList(), points.toList()))
+
+        val original = records(reading(95, ""","mealType":"BREAKFAST""""), reading(90))
+        val corrected = records(reading(90), reading(95))
+        assertEquals(4, corrected.size)
+        assertEquals(original.map { it.providerRecordId }.toSet(), corrected.map { it.providerRecordId }.toSet())
+        for ((sample, detail) in corrected.chunked(2)) {
+            assertIs<ScalarSample>(sample)
+            assertIs<DataPoint>(detail)
+            assertEquals("${sample.providerRecordId}:detail", detail.providerRecordId)
+            assertTrue("mealType" !in detail.data.getValue("bloodGlucose").jsonObject)
+        }
         assertAcceptedByIngestion(corrected)
     }
 

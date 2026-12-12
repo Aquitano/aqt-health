@@ -23,7 +23,18 @@ import kotlin.math.roundToInt
 class GoogleHealthNormalizer(
     private val clock: Clock = Clock.systemUTC(),
 ) {
-    fun normalize(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
+    fun normalize(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> =
+        when (fetchResult.dataType) {
+            GoogleHealthDataType.Height -> fetchResult.scalars(BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
+            GoogleHealthDataType.OxygenSaturation -> fetchResult.scalars(ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
+            GoogleHealthDataType.BloodGlucose -> fetchResult.scalars(ScalarMetricTypes.BLOOD_GLUCOSE, "bloodGlucoseMilligramsPerDeciliter")
+            GoogleHealthDataType.CoreBodyTemperature -> fetchResult.scalars(ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
+            GoogleHealthDataType.Vo2Max -> fetchResult.scalars(ScalarMetricTypes.VO2_MAX, "vo2Max")
+            GoogleHealthDataType.RunVo2Max -> fetchResult.scalars(ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
+            else -> normalizeDataPoints(fetchResult)
+        }
+
+    private fun normalizeDataPoints(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
         if (fetchResult.dataType.fetch == GoogleHealthFetch.Current) {
             val code = fetchResult.dataType.code
             return fetchResult.dataPoints.map { DataPoint("account:$code", code, clock.instant().toString(), data = it) }
@@ -98,18 +109,6 @@ class GoogleHealthNormalizer(
 
             GoogleHealthDataType.Exercise -> listOfNotNull(normalizeWorkout(code, point))
 
-            GoogleHealthDataType.Height -> scalar(dataType, point, BodyMetricTypes.HEIGHT, "heightMillimeters", divisor = 10.0)
-
-            GoogleHealthDataType.OxygenSaturation -> scalar(dataType, point, ScalarMetricTypes.OXYGEN_SATURATION, "percentage")
-
-            GoogleHealthDataType.BloodGlucose -> scalar(dataType, point, ScalarMetricTypes.BLOOD_GLUCOSE, "bloodGlucoseMilligramsPerDeciliter")
-
-            GoogleHealthDataType.CoreBodyTemperature -> scalar(dataType, point, ScalarMetricTypes.CORE_BODY_TEMPERATURE, "temperatureCelsius")
-
-            GoogleHealthDataType.Vo2Max -> scalar(dataType, point, ScalarMetricTypes.VO2_MAX, "vo2Max")
-
-            GoogleHealthDataType.RunVo2Max -> scalar(dataType, point, ScalarMetricTypes.RUN_VO2_MAX, "runVo2Max")
-
             GoogleHealthDataType.HeartRateVariability -> listOfNotNull(normalizeHeartRateVariability(code, point))
 
             GoogleHealthDataType.RespiratoryRateSleepSummary -> listOfNotNull(normalizeRespiratoryRate(code, point))
@@ -148,20 +147,30 @@ class GoogleHealthNormalizer(
         )
     }
 
-    private fun scalar(
-        type: GoogleHealthDataType,
-        point: JsonObject,
+    private fun GoogleHealthFetchResult.scalars(
         metric: String,
         key: String,
         divisor: Double = 1.0,
     ): List<IngestionRecord> {
-        val body = point.objOrNull(type.field) ?: return emptyList()
-        val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return emptyList()
-        val value = body.finiteDoubleOrNull(key)?.div(divisor) ?: return emptyList()
-        if (!checkNotNull(ScalarMetricRegistry.find(metric)).valueIsValid(value)) return emptyList()
-        val id = providerRecordId(type.code, point, at, null)
-        val sample = ScalarSample(id, at, metric, value)
-        return listOf(sample, DataPoint("$id:detail", type.code, at, data = point))
+        val definition = checkNotNull(ScalarMetricRegistry.find(metric))
+        val readings =
+            dataPoints.mapNotNull { point ->
+                val body = point.objOrNull(dataType.field) ?: return@mapNotNull null
+                val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return@mapNotNull null
+                val value = body.finiteDoubleOrNull(key)?.div(divisor) ?: return@mapNotNull null
+                if (!definition.valueIsValid(value)) return@mapNotNull null
+                val id = providerRecordId(dataType.code, point, at, null)
+                ScalarSample(id, at, metric, value) to point
+            }
+        // Resolve equal timestamps on the scalar alone so optional metadata cannot change its detail ID.
+        val samples = readings.map { it.first }.withDistinctTimeKeys("${dataType.code}:")
+        return buildList(readings.size * 2) {
+            readings.forEachIndexed { index, (reading, point) ->
+                val sample = samples[index]
+                add(sample)
+                add(DataPoint("${sample.providerRecordId}:detail", dataType.code, reading.measuredAt, data = point))
+            }
+        }
     }
 
     private fun normalizeDetail(
