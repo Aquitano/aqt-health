@@ -61,7 +61,16 @@ class ReplayServiceTest : PostgresIntegrationTest() {
     @Test
     fun aNewerWorkoutCanMoveBackBeforeTheLegacyTrackRepair() = checkGoogleWorkoutMove(GoogleHistory.MovedBackOnV53)
 
-    private enum class GoogleHistory { Live, CorrectedBeforeUpgrade, StaleBeforeUpgrade, MovedBackOnV53 }
+    @Test
+    fun upgradingRecoversAnEditedGoogleWorkoutWithoutGps() = checkGoogleWorkoutMove(GoogleHistory.NoGps)
+
+    @Test
+    fun upgradingRecoversAnEditedGoogleWorkoutWhenItsTrackIsCurrent() = checkGoogleWorkoutMove(GoogleHistory.CurrentGps)
+
+    @Test
+    fun upgradingRestoresAGoogleWorkoutMissingAfterAnOldDayReplay() = checkGoogleWorkoutMove(GoogleHistory.ReplayedOldDay)
+
+    private enum class GoogleHistory { Live, CorrectedBeforeUpgrade, StaleBeforeUpgrade, MovedBackOnV53, NoGps, CurrentGps, ReplayedOldDay }
 
     private fun checkGoogleWorkoutMove(history: GoogleHistory) =
         runBlocking {
@@ -70,6 +79,8 @@ class ReplayServiceTest : PostgresIntegrationTest() {
             val edited = "2026-04-20T00:10:00Z"
             val original = "2026-04-19T23:50:00Z"
             val expected = if (history == GoogleHistory.MovedBackOnV53) original else edited
+            val hasTrack = history != GoogleHistory.NoGps && history != GoogleHistory.ReplayedOldDay
+            val expectedRows = if (hasTrack) 2 else 1
             val query = "SELECT COUNT(*) FROM record_details WHERE start_at = '$expected'"
 
             suspend fun ingest(
@@ -77,7 +88,7 @@ class ReplayServiceTest : PostgresIntegrationTest() {
                 updated: String,
                 title: String = "Run",
                 legacy: Boolean = false,
-                withTrack: Boolean = true,
+                withTrack: Boolean = hasTrack,
             ) {
                 val end = Instant.parse(start).plusSeconds(1200).toString()
                 val workout = Workout(id, start, end, title, details = buildJsonObject { put("updateTime", updated) })
@@ -100,10 +111,10 @@ class ReplayServiceTest : PostgresIntegrationTest() {
             }
 
             suspend fun checkReplay() {
-                assertEquals(2, fixture.config.queryInt(query))
+                assertEquals(expectedRows, fixture.config.queryInt(query))
                 assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
-                assertEquals(2, fixture.config.countRows("record_details"))
-                assertEquals(2, fixture.config.queryInt(query))
+                assertEquals(expectedRows, fixture.config.countRows("record_details"))
+                assertEquals(expectedRows, fixture.config.queryInt(query))
             }
 
             val upgrade = history != GoogleHistory.Live
@@ -112,14 +123,22 @@ class ReplayServiceTest : PostgresIntegrationTest() {
             if (upgrade) {
                 ingest(edited, "2026-04-20T03:00:00Z", "Night run", legacy = true)
                 if (history != GoogleHistory.CorrectedBeforeUpgrade) {
-                    ingest(original, "2026-04-20T01:00:00Z", legacy = true)
-                    assertEquals(2, fixture.config.queryInt("SELECT COUNT(*) FROM record_details WHERE start_at = '$original'"))
+                    val staleTrack = hasTrack && history != GoogleHistory.CurrentGps
+                    ingest(original, "2026-04-20T01:00:00Z", legacy = true, withTrack = staleTrack)
+                    val staleRows = fixture.config.queryInt("SELECT COUNT(*) FROM record_details WHERE start_at = '$original'")
+                    assertEquals(if (staleTrack) 2 else 1, staleRows)
                 }
                 migrate("V53__google_exercise_change_times")
                 if (history == GoogleHistory.MovedBackOnV53) {
                     ingest(original, "2026-04-20T04:00:00Z", withTrack = false)
                 }
                 migrate("V54__recover_google_exercise_tracks")
+                if (history == GoogleHistory.ReplayedOldDay) {
+                    val oldDay = ReplayRequest(scope = ReplayScope.Projections, fromDate = "2026-04-19", toDate = "2026-04-19", wipe = true)
+                    assertEquals(ReplayJobStatus.Completed, fixture.runReplay(oldDay).status)
+                    assertEquals(0, fixture.config.countRows("record_details"))
+                }
+                migrate("V55__recover_google_workout_edits")
                 checkReplay()
             }
             ingest(original, "2026-04-20T01:00:00Z")
