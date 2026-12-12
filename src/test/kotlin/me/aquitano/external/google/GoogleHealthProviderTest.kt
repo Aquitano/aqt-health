@@ -297,7 +297,12 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
         }
 
     @Test
-    fun legacyReadingGroupsNeedAFreshSnapshotEvenWhenGoogleReturnsTheSameData() =
+    fun legacyReadingGroupsNeedAFreshSnapshotEvenWhenGoogleReturnsTheSameData() = checkLegacyRefresh(hasWindowKey = true)
+
+    @Test
+    fun anUnkeyedGoogleBatchAlsoInvalidatesNewerSnapshotsOfTheSameDay() = checkLegacyRefresh(hasWindowKey = false)
+
+    private fun checkLegacyRefresh(hasWindowKey: Boolean) =
         runBlocking {
             val fixture = Fixture()
             MetricCatalogBootstrap(fixture.database).run()
@@ -319,6 +324,7 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             val clearGroups = "UPDATE ingestion_records SET snapshot_group = NULL, snapshot_group_complete = NULL"
             sync(60, 70)
             db.execute(clearGroups)
+            if (!hasWindowKey) db.execute("UPDATE ingestion_batches SET sync_window_key = NULL, sync_content_hash = NULL")
             sync(60, refresh = true)
             db.execute(clearGroups)
             listOf("V50__legacy_google_reading_groups", "V51__invalidate_legacy_google_windows").forEach { migration ->
