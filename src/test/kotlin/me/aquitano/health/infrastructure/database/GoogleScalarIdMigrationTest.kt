@@ -19,6 +19,7 @@ import me.aquitano.health.test.metricWriteService
 import me.aquitano.health.test.queryInt
 import me.aquitano.health.test.queryString
 import me.aquitano.health.test.realDerivedRebuildExecutor
+import org.flywaydb.core.Flyway
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -26,6 +27,45 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class GoogleScalarIdMigrationTest : PostgresIntegrationTest() {
+    @Test
+    fun replacingALegacyGoogleWeightRestoresOnlyTheShiftedReadingItHid() {
+        val config = PostgresTestDatabase.emptyConfig()
+        Flyway
+            .configure()
+            .dataSource(config.jdbcUrl, config.user, config.password)
+            .locations("classpath:db/migration")
+            .target("31")
+            .load()
+            .migrate()
+        val at = "2026-04-01T08:00:00Z"
+        val window = "google_health:google-health-me:weight:2026-04-01T00:00:00Z"
+        config.execute(
+            """
+            INSERT INTO sources (id, code, created_at) VALUES (1, 'google_health', now()), (2, 'health_connect', now());
+            INSERT INTO source_instances (id, source_id, provider_instance_id, created_at, updated_at)
+            VALUES (1, 1, 'google-health-me', now(), now()), (2, 2, 'phone', now(), now());
+            INSERT INTO ingestion_batches (id, source_instance_id, batch_external_id, source_payload_json, status, ingested_at, received_at, created_at, updated_at)
+            VALUES (1, 1, '$window:2026-04-01T10:00:00Z', '{}', 'processed', now(), now(), now(), now()),
+                   (2, 1, '$window:2026-04-01T11:00:00Z', '{}', 'processed', now(), now(), now(), now());
+            INSERT INTO ingestion_records (id, batch_id, record_type, provider_record_id, normalized_record_json, record_start_at, created_at)
+            SELECT batch, batch, 'scalar', pid, jsonb_build_object('type', 'scalar', 'providerRecordId', pid,
+                   'measuredAt', '$at', 'metricType', 'weight', 'value', kg), '$at', now()
+            FROM (VALUES (1, 'weight:$at:none:' || repeat('a', 64), 70), (2, 'weight:$at:none:' || repeat('b', 64), 60)) data(batch, pid, kg);
+            INSERT INTO scalar_samples (source_instance_id, ingestion_record_id, provider_record_id, measured_at, metric_type, value, created_at)
+            SELECT 1, id, provider_record_id, record_start_at, 'weight', (normalized_record_json->>'value')::float, now() FROM ingestion_records ORDER BY id;
+            INSERT INTO scalar_samples (source_instance_id, provider_record_id, measured_at, metric_type, value, created_at)
+            VALUES (2, 'phone-70', '2026-04-01T09:00:00Z', 'weight', 70, now()),
+                   (2, 'phone-60', '2026-04-01T10:00:00Z', 'weight', 60, now());
+            """.trimIndent(),
+        )
+
+        FlywayMigrator().migrate(config)
+
+        assertEquals(2, config.queryInt("SELECT count(*) FROM ingestion_records"))
+        assertEquals("60", config.queryString("SELECT string_agg(value::text, ',') FROM scalar_samples WHERE source_instance_id = 1"))
+        assertEquals("phone-70", config.queryString("SELECT string_agg(provider_record_id, ',') FROM canonical_scalar_samples WHERE source_instance_id = 2"))
+    }
+
     @Test
     fun googleScalarIdsLoseTheirContentHashUnlessTwoRecordsOfOneBatchWouldShareOneIdAndReplayKeepsOneRowPerReading() =
         runBlocking {
@@ -75,6 +115,11 @@ class GoogleScalarIdMigrationTest : PostgresIntegrationTest() {
             // Only the newest row of a resent reading takes the new id; the older row's log record is superseded by it.
             assertEquals(listOf("$resent:$hashA", "$sameSecond:$hashB", "$sameSecond:$hashC", withings, resent), ids("scalar_samples"))
             assertEquals(0, config.queryInt("SELECT COUNT(*) FROM ingestion_records WHERE normalized_record_json->>'providerRecordId' IS DISTINCT FROM provider_record_id"))
+
+            val cleanup = checkNotNull(javaClass.getResource("/db/migration/V52__retire_superseded_google_samples.sql")).readText()
+            repeat(2) { config.execute(cleanup) }
+            assertEquals(listOf("$sameSecond:$hashB", "$sameSecond:$hashC", withings, resent), ids("scalar_samples"))
+            assertEquals(6, config.queryInt("SELECT count(*) FROM ingestion_records"))
 
             val now = Instant.parse("2026-05-01T00:00:00Z")
             val replay =
