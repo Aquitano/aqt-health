@@ -13,6 +13,7 @@ import me.aquitano.health.infrastructure.logging.*
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -298,10 +299,16 @@ class ProviderSyncPipeline(
 
         items.forEach { item ->
             progress.itemStarted(item)
-            // A deferred refresh invalidates every end time for this window. It must also see
-            // any manual batch whose fetch started before the refresh.
-            val windowKey = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}:${item.from}"
-            withWindowLock(windowKey) { syncWindow(item, windowKey) }
+            val prefix = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}"
+            val windowKey = "$prefix:${item.from}"
+            // Clipped ranges can contain the same workout. Serialize the day but cache each exact range.
+            val lockKey =
+                if (adapter.windowing(item.dataType) == SyncWindowing.ClippedUtcDays) {
+                    "$prefix:${item.from.truncatedTo(ChronoUnit.DAYS)}"
+                } else {
+                    windowKey
+                }
+            withWindowLock(lockKey) { syncWindow(item, windowKey) }
         }
 
         val status =

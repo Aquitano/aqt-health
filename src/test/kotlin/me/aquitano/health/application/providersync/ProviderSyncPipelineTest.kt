@@ -350,6 +350,39 @@ class ProviderSyncPipelineTest {
         }
 
     @Test
+    fun clippedWindowsOnTheSameDayKeepSeparateCachesAndWriteEditsInOrder() =
+        runBlocking {
+            val clipped = request.copy(from = request.from.plusSeconds(3600))
+            val resumeFirst = CompletableDeferred<Unit>()
+            val adapter =
+                object : FakeAdapter() {
+                    override fun windowing(dataType: String) = SyncWindowing.ClippedUtcDays
+
+                    override suspend fun fetch(
+                        accessToken: String,
+                        item: ProviderSyncItem,
+                    ): ProviderFetchedBatch {
+                        val fetched = super.fetch(accessToken, item)
+                        if (item.from == clipped.from) resumeFirst.await()
+                        return fetched
+                    }
+                }
+            val store = FakeStore()
+            val pipeline = ProviderSyncPipeline(store, clock = Clock.fixed(now, ZoneOffset.UTC))
+            val first = async(start = CoroutineStart.UNDISPATCHED) { pipeline.sync(adapter, clipped, now) }
+            adapter.steps = 2400
+            val second = async(start = CoroutineStart.UNDISPATCHED) { pipeline.sync(adapter, request, now) }
+            resumeFirst.complete(Unit)
+            first.await()
+            second.await()
+
+            assertEquals(listOf(1200, 2400), store.ingested.map { (it.records.single() as StepInterval).steps })
+            val keys = listOf(clipped, request).map { "fake:fake-instance:steps:${it.from}" }
+            assertEquals(keys, store.ingested.map { it.snapshot.windowKey })
+            assertEquals(keys.map { "$it:${request.to}" }, store.ingested.map { it.batchExternalId })
+        }
+
+    @Test
     fun openDayRefreshReusesTheSnapshotAsThePollEndAdvances() =
         runBlocking {
             val store = FakeStore()
