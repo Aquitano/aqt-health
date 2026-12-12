@@ -93,13 +93,10 @@ class IngestionService(
                     )
 
                 val existingBatch =
-                    validated.batchExternalId
-                        ?.let {
-                            ingestionRepository.findBatchByExternalId(
-                                sourceInstance.id,
-                                it,
-                            )
-                        }
+                    validated.batchExternalId?.let { externalId ->
+                        if (importSnapshot != null) ingestionRepository.lockImportRequest(sourceInstance.id, externalId)
+                        ingestionRepository.findBatchByExternalId(sourceInstance.id, externalId)
+                    }
                 val duplicateId =
                     when {
                         existingBatch?.status == BatchStatus.Processed -> existingBatch.id

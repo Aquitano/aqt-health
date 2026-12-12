@@ -108,6 +108,17 @@ class IngestionRepository {
             .map(::toExistingBatch)
             .singleOrNull()
 
+    // Both the original batch and its aliases claim the same upload ID, in separate tables.
+    fun lockImportRequest(
+        sourceInstanceId: Int,
+        externalId: String,
+    ) {
+        TransactionManager.current().exec(
+            "SELECT pg_advisory_xact_lock(hashtextextended(?, $sourceInstanceId))",
+            listOf(TextColumnType() to externalId),
+        )
+    }
+
     // A retry must return the original result even if another import has since corrected the records.
     fun reusableImportBatchId(
         sourceInstanceId: Int,
@@ -125,7 +136,7 @@ class IngestionRepository {
         }
         val id = reusableSyncBatchId(sourceInstanceId, snapshot.windowKey, snapshot.contentHash) ?: return null
         if (externalId != null) {
-            aliases.insertIgnore {
+            aliases.insert {
                 it[aliases.sourceInstanceId] = sourceInstanceId
                 it[aliases.batchExternalId] = externalId
                 it[aliases.batchId] = id
