@@ -161,12 +161,7 @@ class GoogleHealthNormalizer(
         if (!checkNotNull(ScalarMetricRegistry.find(metric)).valueIsValid(value)) return emptyList()
         val id = providerRecordId(type.code, point, at, null)
         val sample = ScalarSample(id, at, metric, value)
-        // Glucose, temperature and VO2 readings can include meal context, device location or measurement method.
-        return if (body.keys.any { it != "sampleTime" && it != key }) {
-            listOf(sample, DataPoint("$id:detail", type.code, at, data = point))
-        } else {
-            listOf(sample)
-        }
+        return listOf(sample, DataPoint("$id:detail", type.code, at, data = point))
     }
 
     private fun normalizeDetail(

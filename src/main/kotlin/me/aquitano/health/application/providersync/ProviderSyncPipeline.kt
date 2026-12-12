@@ -116,14 +116,10 @@ class ProviderSyncPipeline(
 
         items.forEach { item ->
             progress.itemStarted(item)
-            val windowBatchExternalId =
-                adapter.batchExternalId(
-                    providerInstanceId = providerInstanceId,
-                    item = item,
-                )
             // Keyed by window start so the open day and a clamped catch-up window compare against
             // the same snapshot as the completed day.
-            val windowKey = "${adapter.providerCode}:$providerInstanceId:${item.dataType}:${item.from}"
+            val windowKey = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}:${item.from}"
+            val windowBatchExternalId = "$windowKey:${item.to}"
             val refresh = request.refresh || adapter.alwaysRefresh(item.dataType)
             val batchExternalId = if (refresh) "$windowBatchExternalId:run:$runId" else windowBatchExternalId
             val existingBatch =

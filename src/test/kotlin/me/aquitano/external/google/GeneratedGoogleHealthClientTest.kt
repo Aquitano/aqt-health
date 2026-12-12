@@ -22,7 +22,9 @@ import me.aquitano.health.api.dto.ActivitySummary
 import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.Workout
 import me.aquitano.health.application.providersync.RefreshedTokenSet
+import me.aquitano.health.application.providersync.plan
 import me.aquitano.health.domain.ProviderSyncItem
+import me.aquitano.health.domain.ProviderSyncRequest
 import java.net.URI
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -105,28 +107,42 @@ class GeneratedGoogleHealthClientTest {
     fun exerciseSyncUsesCivilDaysAndKeepsGpsSeparateFromTheWorkout() =
         runBlocking {
             val fixture = Fixture()
-            val workout =
-                dataPoint(
-                    """
-                    {"dataPointName":"users/me/dataTypes/exercise/dataPoints/123","exercise":{
-                      "interval":{"startTime":"2026-03-31T23:15:00Z","endTime":"2026-04-01T00:15:00Z"},
-                      "exerciseType":"RUNNING","displayName":"Night run","exerciseMetadata":{"hasGps":true}
-                    }}
-                    """,
-                )
-            repeat(2) { fixture.service.responses += ReconcileDataPointsResponse.newBuilder().addDataPoints(workout).build() }
+
+            fun workout(
+                id: Int,
+                start: String,
+            ) = dataPoint(
+                """
+                {"dataPointName":"users/me/dataTypes/exercise/dataPoints/$id","exercise":{
+                  "interval":{"startTime":"$start","endTime":"${Instant.parse(start).plusSeconds(3600)}"},
+                  "exerciseType":"RUNNING","displayName":"Night run","exerciseMetadata":{"hasGps":true}
+                }}
+                """,
+            )
+            val page =
+                ReconcileDataPointsResponse
+                    .newBuilder()
+                    .addDataPoints(workout(1, "2026-04-01T00:14:59Z"))
+                    .addDataPoints(workout(2, "2026-03-31T17:15:00-07:00"))
+                    .addDataPoints(workout(3, "2026-04-02T06:30:00+09:00"))
+                    .addDataPoints(workout(4, "2026-04-01T23:59:30Z"))
+                    .build()
+            repeat(2) { fixture.service.responses += page }
+            val tracks = mutableListOf<String>()
             val engine =
                 MockEngine { request ->
-                    assertEquals("/v4/users/me/dataTypes/exercise/dataPoints/123:exportExerciseTcx", request.url.encodedPath)
+                    tracks += request.url.encodedPath
                     assertEquals("media", request.url.parameters["alt"])
                     respond("<TrainingCenterDatabase/>")
                 }
             HttpClient(engine).use { http ->
                 val client = GoogleHealthDataClient(fixture.client, http, "https://health.test")
                 val adapter = GoogleHealthSyncAdapter(client, GoogleHealthNormalizer())
-                val item = ProviderSyncItem("exercise", fixture.from, fixture.to.minusSeconds(30))
-                val session = assertIs<Workout>(adapter.fetch("token", item).records.single())
-                assertEquals("Night run", session.title)
+                val request = ProviderSyncRequest(from = fixture.from.plusSeconds(900), to = fixture.to.minusSeconds(30), dataTypes = listOf("exercise", "exercise-tcx"))
+                val (exercise, tcx) = adapter.plan(request)
+                val sessions = adapter.fetch("token", exercise).records.map { assertIs<Workout>(it) }
+                assertEquals(listOf("2026-04-01T00:15:00Z", "2026-04-01T21:30:00Z"), sessions.map { it.startAt })
+                assertEquals("Night run", sessions.first().title)
                 assertEquals(
                     25,
                     fixture.service.requests
@@ -134,14 +150,15 @@ class GeneratedGoogleHealthClientTest {
                         .pageSize,
                 )
                 assertEquals(
-                    """exercise.interval.civil_start_time >= "2026-04-01" AND exercise.interval.civil_start_time < "2026-04-02"""",
+                    """exercise.interval.civil_start_time >= "2026-03-31" AND exercise.interval.civil_start_time < "2026-04-03"""",
                     fixture.service.requests
                         .single()
                         .filter,
                 )
-                val route = assertIs<DataPoint>(adapter.fetch("token", item.copy(dataType = "exercise-tcx")).records.single())
-                assertEquals(session.providerRecordId, route.providerRecordId)
-                assertEquals(session.startAt, route.startAt)
+                val routes = adapter.fetch("token", tcx).records.map { assertIs<DataPoint>(it) }
+                assertEquals(sessions.map { it.providerRecordId }, routes.map { it.providerRecordId })
+                assertEquals(sessions.map { it.startAt }, routes.map { it.startAt })
+                assertEquals(listOf(2, 3).map { "/v4/users/me/dataTypes/exercise/dataPoints/$it:exportExerciseTcx" }, tracks)
             }
         }
 

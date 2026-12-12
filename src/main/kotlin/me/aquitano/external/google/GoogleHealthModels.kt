@@ -108,6 +108,8 @@ enum class GoogleHealthDataType(
         if (this == Electrocardiogram) return """$filterField >= "$from""""
         if (!fetch.byDate) return """$filterField >= "$from" AND $filterField < "$to""""
         val (start, end) = civilDates(from, to)
+        // Exercise only accepts civil dates. A UTC day can include local starts on either adjacent date.
+        if (this == Exercise) return """$filterField >= "${start.minusDays(1)}" AND $filterField < "${end.plusDays(1)}""""
         return """$filterField >= "$start" AND $filterField < "$end""""
     }
 

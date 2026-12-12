@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import me.aquitano.health.api.dto.DailyMetric
+import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.api.dto.SleepSession
@@ -19,6 +20,28 @@ import kotlin.test.assertTrue
 
 class GoogleHealthNormalizerTest {
     private val normalizer = GoogleHealthNormalizer()
+
+    @Test
+    fun aCorrectedGlucoseReadingReplacesTheDetailEvenWhenMealContextDisappears() {
+        fun reading(metadata: String) =
+            normalize(
+                GoogleHealthDataType.BloodGlucose,
+                """
+                {"dataPointName":"glucose-1","bloodGlucose":{
+                  "sampleTime":{"physicalTime":"2026-04-01T08:30:00Z"},
+                  "bloodGlucoseMilligramsPerDeciliter":95$metadata
+                }}
+                """,
+            )
+
+        val original = reading(""","mealType":"BREAKFAST"""")
+        val corrected = reading("")
+        val detail = assertIs<DataPoint>(corrected.last())
+        assertEquals(original.first(), assertIs<ScalarSample>(corrected.first()))
+        assertEquals(assertIs<DataPoint>(original.last()).providerRecordId, detail.providerRecordId)
+        assertTrue("mealType" !in detail.data.getValue("bloodGlucose").jsonObject)
+        assertAcceptedByIngestion(corrected)
+    }
 
     @Test
     fun heartRateVariabilityBecomesAnRmssdSample() {

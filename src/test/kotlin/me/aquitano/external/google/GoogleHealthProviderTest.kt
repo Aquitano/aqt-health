@@ -2,6 +2,7 @@ package me.aquitano.external.google
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.application.HealthProviderRegistry
 import me.aquitano.health.application.ProviderWorkflowService
 import me.aquitano.health.application.providersync.RefreshedTokenSet
@@ -214,6 +215,40 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
                         "('weight', 'body_fat', 'muscle', 'water', 'visceral_fat')",
                 ),
             )
+        }
+
+    @Test
+    fun manualBackfillRefreshesLegacyActivityWindowsOnce() =
+        runBlocking {
+            val fixture = Fixture()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val to = Instant.parse("2026-04-02T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = to, dataTypes = listOf("activity"))
+            ingestionService(fixture.database, realDerivedRebuildExecutor(fixture.database)).ingestBatch(
+                IngestionBatchRequest(
+                    provider = GOOGLE_HEALTH_PROVIDER_CODE,
+                    providerInstanceId = "google-user-1",
+                    batchExternalId = "$GOOGLE_HEALTH_PROVIDER_CODE:google-user-1:activity:$from:$to",
+                    ingestedAt = to.toString(),
+                    sourcePayload = buildJsonObject {},
+                    records = emptyList(),
+                ),
+                fixture.now,
+                allowEmptyRecords = true,
+            )
+            val point =
+                buildJsonObject {
+                    put("date", "2026-04-01")
+                    putJsonObject("activeEnergyBurned") { put("kcalSum", 410) }
+                }
+            fixture.client.fetchResults += listOf(fetchResult(GoogleHealthDataType.Activity, point))
+            val first = fixture.provider.sync(request, fixture.now)
+            assertFalse(first.batches.single().duplicateBatch)
+            assertEquals(410, fixture.databaseConfig.queryInt("SELECT active_energy_kcal FROM activity_summaries"))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(1, fixture.client.fetchRequests.size)
         }
 
     @Test

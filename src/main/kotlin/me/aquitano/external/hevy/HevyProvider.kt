@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.aquitano.health.application.providersync.ProviderDataSource
 import me.aquitano.health.application.providersync.ProviderSyncPipeline
+import me.aquitano.health.application.providersync.SyncWindowing
 import me.aquitano.health.application.providersync.plan
 import me.aquitano.health.application.providersync.validateDataTypes
 import me.aquitano.health.domain.*
@@ -39,7 +40,7 @@ class HevyProvider(
         lookback: Duration,
     ): Instant = Instant.EPOCH
 
-    override fun singleWindow(dataType: String): Boolean = true
+    override fun windowing(dataType: String): SyncWindowing = SyncWindowing.FullRange
 
     override fun alwaysRefresh(dataType: String): Boolean = true
 

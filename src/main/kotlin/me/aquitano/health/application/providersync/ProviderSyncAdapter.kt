@@ -11,6 +11,12 @@ import me.aquitano.health.domain.ValidationIssueCodes
 import java.time.Duration
 import java.time.Instant
 
+enum class SyncWindowing {
+    UtcDays,
+    ClippedUtcDays,
+    FullRange,
+}
+
 /**
  * The provider-specific half of a sync. Error codes, client messages, batch ids, and the window
  * plan are derived from [providerCode] and [displayName] by the extensions below, so every
@@ -23,7 +29,9 @@ interface ProviderDataSource {
     val recordEmptyDataTypes: Boolean
         get() = false
 
-    fun singleWindow(dataType: String): Boolean = false
+    fun windowing(dataType: String): SyncWindowing = SyncWindowing.UtcDays
+
+    fun cacheDataType(dataType: String): String = dataType
 
     fun alwaysRefresh(dataType: String): Boolean = false
 
@@ -91,11 +99,6 @@ internal fun ProviderDataSource.errorCode(error: Throwable): String =
         ?: (error as? UpstreamProviderException)?.code
         ?: "${providerCode}_sync_failed"
 
-internal fun ProviderDataSource.batchExternalId(
-    providerInstanceId: String,
-    item: ProviderSyncItem,
-): String = "$providerCode:$providerInstanceId:${item.dataType}:${item.from}:${item.to}"
-
 internal fun ProviderDataSource.validateDataTypes(request: ProviderSyncRequest) {
     val requested = request.dataTypes ?: return
     val supported = dataTypes.toSet()
@@ -117,7 +120,11 @@ internal fun ProviderDataSource.plan(
     if (requested.isEmpty()) throw ConflictException(needsReauthCode, "Reconnect $displayName to grant read access")
     val windows by lazy { dailySyncWindows(request.from, request.to) }
     return requested.distinct().flatMap { dataType ->
-        val ranges = if (singleWindow(dataType)) listOf(SyncWindow(request.from, request.to)) else windows
-        ranges.map { window -> ProviderSyncItem(dataType, window.from, window.to, request.pageSize) }
+        val windowing = windowing(dataType)
+        val ranges = if (windowing == SyncWindowing.FullRange) listOf(SyncWindow(request.from, request.to)) else windows
+        ranges.map { window ->
+            val from = if (windowing == SyncWindowing.ClippedUtcDays) maxOf(request.from, window.from) else window.from
+            ProviderSyncItem(dataType, from, window.to, request.pageSize)
+        }
     }
 }

@@ -5,6 +5,7 @@ import me.aquitano.health.application.providersync.PROVIDER_REQUEST_INTERVAL
 import me.aquitano.health.application.providersync.ProviderFetchedBatch
 import me.aquitano.health.application.providersync.ProviderSyncAdapter
 import me.aquitano.health.application.providersync.RefreshedTokenSet
+import me.aquitano.health.application.providersync.SyncWindowing
 import me.aquitano.health.domain.ProviderSyncItem
 import java.time.Duration
 import java.time.Instant
@@ -23,9 +24,15 @@ class GoogleHealthSyncAdapter(
 
     override fun alwaysRefresh(dataType: String): Boolean = GoogleHealthDataType.fromCode(dataType).fetch == GoogleHealthFetch.Current
 
-    override fun singleWindow(dataType: String): Boolean {
+    override fun cacheDataType(dataType: String): String = if (dataType == GoogleHealthDataType.Activity.code) "activity:v2" else dataType
+
+    override fun windowing(dataType: String): SyncWindowing {
         val type = GoogleHealthDataType.fromCode(dataType)
-        return type == GoogleHealthDataType.Electrocardiogram || type.fetch == GoogleHealthFetch.Current
+        return when {
+            type == GoogleHealthDataType.Exercise || type == GoogleHealthDataType.ExerciseTcx -> SyncWindowing.ClippedUtcDays
+            type == GoogleHealthDataType.Electrocardiogram || type.fetch == GoogleHealthFetch.Current -> SyncWindowing.FullRange
+            else -> SyncWindowing.UtcDays
+        }
     }
 
     override suspend fun refreshAccessToken(
