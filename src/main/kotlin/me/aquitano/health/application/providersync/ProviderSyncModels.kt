@@ -43,6 +43,7 @@ data class ProviderFetchedBatch(
     val sourceRecords: List<JsonObject>,
     val records: List<IngestionRecord>,
     val groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
+    val changesByRecordId: Map<String, Instant> = emptyMap(),
 )
 
 data class ExistingProviderBatch(

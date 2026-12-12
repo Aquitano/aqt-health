@@ -31,7 +31,7 @@ class HevyClient(
         val pages = mutableListOf<JsonObject>()
         val events = mutableListOf<JsonObject>()
         val records = mutableListOf<IngestionRecord>()
-        val seen = hashSetOf<String>()
+        val changes = mutableMapOf<String, Instant>()
         val pageSize = item.pageSize?.coerceAtMost(10) ?: 10
         // Hevy uses an exclusive since cursor. Filter the overlapping second locally.
         val since = if (item.from <= Instant.EPOCH) Instant.EPOCH else item.from.minusSeconds(1).truncatedTo(ChronoUnit.SECONDS)
@@ -85,11 +85,11 @@ class HevyClient(
                             "deleted" -> event
                             else -> invalidResponse()
                         }
-                    val id = data.required("id")
-                    // Newest first, including across page boundaries. Older updates cannot undo a deletion.
-                    if (!seen.add(id)) continue
                     val changed = data.timestamp(if (deleted) "deleted_at" else "updated_at")
                     if (changed < item.from || changed >= item.to) continue
+                    val id = data.required("id")
+                    // The first event in the requested window is the newest, even across pages.
+                    if (changes.putIfAbsent(id, changed) != null) continue
                     events += event
                     records += if (deleted) WorkoutDeletion(id, changed.toString()) else data.workout(id)
                 }
@@ -98,7 +98,7 @@ class HevyClient(
                 delay(PROVIDER_REQUEST_INTERVAL.toMillis())
             } while (true)
         }
-        return ProviderFetchedBatch(JsonArray(pages), events, records)
+        return ProviderFetchedBatch(JsonArray(pages), events, records, changesByRecordId = changes)
     }
 
     private fun JsonObject.workout(id: String): Workout =

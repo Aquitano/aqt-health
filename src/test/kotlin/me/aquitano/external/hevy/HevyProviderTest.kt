@@ -35,7 +35,7 @@ class HevyProviderTest : PostgresIntegrationTest() {
             assertTrue(status.getValue("canSync").jsonPrimitive.boolean)
             val now = Instant.parse("2026-04-20T12:00:00Z")
             val deleted = """{"type":"deleted","id":"w1","deleted_at":"2026-04-20T10:00:00Z"}"""
-            var pages = listOf(event(60.0), event(55.0))
+            var pages = listOf(deleted, event(60.0), event(55.0))
             val engine =
                 MockEngine { request ->
                     assertEquals("test-key", request.headers["api-key"])
@@ -49,7 +49,8 @@ class HevyProviderTest : PostgresIntegrationTest() {
                 val provider = HevyProvider(HevyClient(http, "test-key", "https://hevy.test"), application.getKoin().get())
                 val request = ProviderSyncRequest().toDomain(now, provider)
                 assertEquals(Instant.EPOCH, request.from)
-                val result = provider.sync(request, now)
+                val beforeDeletion = request.copy(to = Instant.parse("2026-04-20T10:00:00Z"))
+                val result = provider.sync(beforeDeletion, now)
                 assertEquals(SyncStatus.Processed, result.status, result.errors.toString())
                 val workout = workouts("exercise=bench&exerciseTemplateId=t1&latest=true").single()
                 assertEquals(2, workout.setCount)
@@ -71,6 +72,8 @@ class HevyProviderTest : PostgresIntegrationTest() {
                 assertTrue(repeat.batches.single().duplicateBatch)
                 pages = listOf("$deleted,${event(65.0)}")
                 provider.sync(request, now)
+                assertTrue(workouts().isEmpty())
+                provider.sync(beforeDeletion, now)
                 assertTrue(workouts().isEmpty())
             }
         }

@@ -55,8 +55,13 @@ class ProviderRecordCorrections {
         val identified = writes.filter { it.record.providerRecordId != null }
         if (identified.isEmpty()) return PreparedMetricWrites(writes, emptyList())
 
+        val providerCode = normalizeProviderCode(provider)
+
+        // A bounded Hevy backfill can arrive after a later edit or deletion has already synced.
+        fun version(alias: String) = if (providerCode == "hevy") "(COALESCE($alias.provider_changed_at, $alias.created_at), $alias.id)" else "$alias.id"
+
         val googleStepIds =
-            if (normalizeProviderCode(provider) == "google_health") {
+            if (providerCode == "google_health") {
                 identified
                     .filter { it.record is StepIntervalRecord }
                     .mapTo(hashSetOf()) { it.ingestionRecordId }
@@ -100,7 +105,7 @@ class ProviderRecordCorrections {
                            JOIN ingestion_batches batch ON batch.id = newer.batch_id
                            WHERE newer.provider_record_id = incoming.provider_record_id
                              AND newer.record_type = incoming.record_type
-                             AND newer.id > incoming.id
+                             AND ${version("newer")} > ${version("incoming")}
                              AND batch.source_instance_id = $sourceInstanceId
                              AND batch.status = 'processed'
                              AND ${sameRecordIdentity("newer", "incoming")}
@@ -187,6 +192,7 @@ class ProviderRecordCorrections {
                         """
                         SELECT projection.id, incoming.id AS incoming_id,
                                projection.ingestion_record_id,
+                               ${version("previous")} >= ${version("incoming")} AS current_or_newer,
                                projection.${projection.startColumn} AS previous_start,
                                ${projection.endColumn?.let { "projection.$it" } ?: "NULL::timestamptz"} AS previous_end,
                                ($unchanged) AND previous.snapshot_group IS NOT DISTINCT FROM incoming.snapshot_group AS unchanged
@@ -206,7 +212,7 @@ class ProviderRecordCorrections {
                                 googleStepDecisions[incomingId] = true
                             }
                             val owner = rows.getInt("ingestion_record_id")
-                            if (owner >= incomingId || rows.getBoolean("unchanged")) {
+                            if (rows.getBoolean("current_or_newer") || rows.getBoolean("unchanged")) {
                                 // Replay can repair missing samples without replacing their still-current parent.
                                 if (owner <= incomingId) series[incomingId]?.mapTo(retainedSamples) { ScalarSampleWrite(owner, it) }
                                 eligibleIds -= incomingId

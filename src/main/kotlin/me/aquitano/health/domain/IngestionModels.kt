@@ -7,6 +7,7 @@ data class IngestionSnapshot(
     val windowKey: String,
     val contentHash: String,
     val groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
+    val changesByRecordId: Map<String, Instant> = emptyMap(),
 )
 
 /** Only complete groups can retire IDs missing from a subsequent fetch. */

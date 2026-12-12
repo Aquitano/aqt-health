@@ -5,7 +5,6 @@ import me.aquitano.health.domain.HealthRecord
 import me.aquitano.health.domain.IngestionSnapshot
 import me.aquitano.health.domain.NewIngestionRecord
 import me.aquitano.health.domain.RequestValidationException
-import me.aquitano.health.domain.SnapshotGroup
 import me.aquitano.health.domain.ValidationIssue
 import me.aquitano.health.domain.ValidationIssueCodes
 import me.aquitano.health.infrastructure.database.tables.IngestionBatchAliasesTable
@@ -183,6 +182,7 @@ class IngestionRepository {
                         WHERE newer.provider_record_id = snapshot.provider_record_id
                           AND newer.record_type = snapshot.record_type
                           AND newer.id > snapshot.id
+                          AND (snapshot.provider_changed_at IS NULL OR newer.provider_changed_at = snapshot.provider_changed_at)
                           AND batch.source_instance_id = $sourceInstanceId
                           AND batch.status = 'processed'
                           AND ${sameRecordIdentity("newer", "snapshot")}
@@ -248,7 +248,7 @@ class IngestionRepository {
         batchId: Int,
         records: List<NewIngestionRecord>,
         now: Instant,
-        groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
+        snapshot: IngestionSnapshot? = null,
     ): List<IngestionRecordRef> {
         val refs = records.zip(reserveRecordIds(records.size))
         refs.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
@@ -257,9 +257,10 @@ class IngestionRepository {
                 this[IngestionRecordsTable.batchId] = batchId
                 this[IngestionRecordsTable.recordType] = inserted.record.recordType
                 this[IngestionRecordsTable.providerRecordId] = inserted.record.providerRecordId
-                val group = groupsByRecordId[inserted.record.providerRecordId]
+                val group = snapshot?.groupsByRecordId?.get(inserted.record.providerRecordId)
                 this[IngestionRecordsTable.snapshotGroup] = group?.key
                 this[IngestionRecordsTable.snapshotGroupComplete] = group?.complete
+                this[IngestionRecordsTable.providerChangedAt] = snapshot?.changesByRecordId?.get(inserted.record.providerRecordId)?.toDbTimestamp()
                 this[IngestionRecordsTable.normalizedRecordJson] = inserted.normalizedJson
                 this[IngestionRecordsTable.recordStartAt] = inserted.record.recordStartAt?.toDbTimestamp()
                 this[IngestionRecordsTable.recordEndAt] = inserted.record.recordEndAt?.toDbTimestamp()
@@ -270,7 +271,7 @@ class IngestionRepository {
     }
 
     // Reserving ids up front lets the insert skip RETURNING, which would send every row's jsonb back.
-    // ORDER BY keeps them ascending in record order, since the highest id marks a record's newest version.
+    // Keep IDs in record order. They break ties when change timestamps match or are unavailable.
     private fun reserveRecordIds(count: Int): List<Int> {
         if (count == 0) return emptyList()
         val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count) ORDER BY 1"

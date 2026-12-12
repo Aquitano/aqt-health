@@ -166,7 +166,7 @@ class IngestionService(
                         batchId,
                         validated.records,
                         now,
-                        snapshot?.groupsByRecordId.orEmpty(),
+                        snapshot,
                     )
 
                 var created = MetricCreatedCounts()
