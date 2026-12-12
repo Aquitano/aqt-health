@@ -230,12 +230,12 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
 
             fun reading(
                 glucose: Int,
-                meal: String,
+                meal: String? = null,
             ) = buildJsonObject {
                 putJsonObject("bloodGlucose") {
                     putJsonObject("sampleTime") { put("physicalTime", "2026-04-01T08:30:00Z") }
                     put("bloodGlucoseMilligramsPerDeciliter", glucose)
-                    put("mealType", meal)
+                    if (meal != null) put("mealType", meal)
                 }
             }
 
@@ -255,9 +255,16 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
             refresh(breakfast, reading(105, "DINNER"), reading(-1, "LUNCH"))
             assertEquals(3, fixture.databaseConfig.countRows("record_details"))
-            refresh(breakfast)
+            refresh(breakfast, lunch)
+            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
+            refresh(reading(95), reading(95))
             assertEquals(1, fixture.databaseConfig.countRows("record_details"))
             assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
+            assertNull(
+                fixture.databaseConfig.queryString(
+                    "SELECT normalized_record_json #>> '{data,bloodGlucose,mealType}' FROM record_details d JOIN ingestion_records r ON r.id = d.ingestion_record_id",
+                ),
+            )
         }
 
     @Test
