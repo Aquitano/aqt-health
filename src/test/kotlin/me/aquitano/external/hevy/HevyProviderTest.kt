@@ -35,7 +35,7 @@ class HevyProviderTest : PostgresIntegrationTest() {
             assertTrue(status.getValue("canSync").jsonPrimitive.boolean)
             val now = Instant.parse("2026-04-20T12:00:00Z")
             val deleted = """{"type":"deleted","id":"w1","deleted_at":"2026-04-20T10:00:00Z"}"""
-            var pages = listOf(deleted, event(60.0), event(55.0))
+            val pages = listOf("$deleted,${event(65.0, "09:00")}", event(60.0), event(55.0, "07:00"))
             val engine =
                 MockEngine { request ->
                     assertEquals("test-key", request.headers["api-key"])
@@ -49,8 +49,9 @@ class HevyProviderTest : PostgresIntegrationTest() {
                 val provider = HevyProvider(HevyClient(http, "test-key", "https://hevy.test"), application.getKoin().get())
                 val request = ProviderSyncRequest().toDomain(now, provider)
                 assertEquals(Instant.EPOCH, request.from)
+                val beforeEdit = request.copy(to = Instant.parse("2026-04-20T09:00:00Z"))
                 val beforeDeletion = request.copy(to = Instant.parse("2026-04-20T10:00:00Z"))
-                val result = provider.sync(beforeDeletion, now)
+                val result = provider.sync(beforeEdit, now)
                 assertEquals(SyncStatus.Processed, result.status, result.errors.toString())
                 val workout = workouts("exercise=bench&exerciseTemplateId=t1&latest=true").single()
                 assertEquals(2, workout.setCount)
@@ -60,17 +61,17 @@ class HevyProviderTest : PostgresIntegrationTest() {
                 assertEquals("warmup", sets.first().type)
                 assertEquals(8.5, sets.last().rpe)
 
-                pages = listOf(event(65.0))
-                provider.sync(request, now)
+                provider.sync(beforeDeletion, now)
                 assertEquals(720.0, workouts().single().volumeKg)
                 val lifts = client.get("/api/v2/workouts/exercises?exercise=press&provider=hevy") { authorized() }
                 val bench = AppJson.decodeFromString<ExerciseSummariesResponse>(lifts.bodyAsText()).items.single()
                 assertEquals(65.0, bench.maxWeightKg)
                 assertEquals(720.0, bench.volumeKg)
                 assertEquals(18L, bench.repCount)
-                val repeat = provider.sync(request, now)
+                val repeat = provider.sync(beforeDeletion, now)
                 assertTrue(repeat.batches.single().duplicateBatch)
-                pages = listOf("$deleted,${event(65.0)}")
+                provider.sync(beforeEdit, now)
+                assertEquals(720.0, workouts().single().volumeKg)
                 provider.sync(request, now)
                 assertTrue(workouts().isEmpty())
                 provider.sync(beforeDeletion, now)
@@ -123,10 +124,12 @@ class HevyProviderTest : PostgresIntegrationTest() {
         return AppJson.decodeFromString<WorkoutsResponse>(response.bodyAsText()).items
     }
 
-    private fun event(weight: Double) =
-        """
+    private fun event(
+        weight: Double,
+        updatedAt: String = "08:00",
+    ) = """
         {"type":"updated","workout":{
-          "id":"w1","title":"Upper body","updated_at":"2026-04-20T08:00:00Z",
+          "id":"w1","title":"Upper body","updated_at":"2026-04-20T$updatedAt:00Z",
           "start_time":"2020-04-18T10:00:00Z","end_time":"2020-04-18T11:00:00Z",
           "exercises":[{"title":"Bench Press","exercise_template_id":"t1","sets":[
             {"index":1,"type":"normal","weight_kg":$weight,"reps":8,"rpe":8.5},
