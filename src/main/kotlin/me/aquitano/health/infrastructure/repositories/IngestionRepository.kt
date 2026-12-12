@@ -7,6 +7,7 @@ import me.aquitano.health.domain.NewIngestionRecord
 import me.aquitano.health.domain.RequestValidationException
 import me.aquitano.health.domain.ValidationIssue
 import me.aquitano.health.domain.ValidationIssueCodes
+import me.aquitano.health.infrastructure.database.tables.IngestionBatchAliasesTable
 import me.aquitano.health.infrastructure.database.tables.IngestionBatchesTable
 import me.aquitano.health.infrastructure.database.tables.IngestionRecordsTable
 import me.aquitano.health.infrastructure.database.tables.SourceInstancesTable
@@ -106,6 +107,32 @@ class IngestionRepository {
             }.limit(1)
             .map(::toExistingBatch)
             .singleOrNull()
+
+    // A retry must return the original result even if another import has since corrected the records.
+    fun reusableImportBatchId(
+        sourceInstanceId: Int,
+        externalId: String?,
+        snapshot: IngestionSnapshot,
+    ): Int? {
+        val aliases = IngestionBatchAliasesTable
+        if (externalId != null) {
+            val saved =
+                aliases
+                    .select(aliases.batchId)
+                    .where { (aliases.sourceInstanceId eq sourceInstanceId) and (aliases.batchExternalId eq externalId) }
+                    .singleOrNull()
+            if (saved != null) return saved[aliases.batchId]
+        }
+        val id = reusableSyncBatchId(sourceInstanceId, snapshot.windowKey, snapshot.contentHash) ?: return null
+        if (externalId != null) {
+            aliases.insertIgnore {
+                it[aliases.sourceInstanceId] = sourceInstanceId
+                it[aliases.batchExternalId] = externalId
+                it[aliases.batchId] = id
+            }
+        }
+        return id
+    }
 
     /** The latest processed batch for the window, when its snapshot still matches [contentHash]. */
     fun reusableSyncBatchId(

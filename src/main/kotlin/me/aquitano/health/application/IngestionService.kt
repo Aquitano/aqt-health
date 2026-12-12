@@ -104,7 +104,7 @@ class IngestionService(
                     when {
                         existingBatch?.status == BatchStatus.Processed -> existingBatch.id
                         existingBatch != null || importSnapshot == null -> null
-                        else -> ingestionRepository.reusableSyncBatchId(sourceInstance.id, importSnapshot.windowKey, importSnapshot.contentHash)
+                        else -> ingestionRepository.reusableImportBatchId(sourceInstance.id, validated.batchExternalId, importSnapshot)
                     }
                 if (duplicateId != null) {
                     logger.infoWithContext(

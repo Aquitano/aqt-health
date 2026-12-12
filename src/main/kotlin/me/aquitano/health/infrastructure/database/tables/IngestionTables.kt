@@ -2,6 +2,7 @@ package me.aquitano.health.infrastructure.database.tables
 
 import me.aquitano.health.domain.BatchStatus
 import me.aquitano.health.infrastructure.database.jsonb
+import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.dao.id.IntIdTable
 import org.jetbrains.exposed.v1.javatime.date
 import org.jetbrains.exposed.v1.javatime.timestampWithTimeZone
@@ -20,6 +21,13 @@ object IngestionBatchesTable : IntIdTable("ingestion_batches") {
     val errorMessage = text("error_message").nullable()
     val createdAt = timestampWithTimeZone("created_at")
     val updatedAt = timestampWithTimeZone("updated_at")
+}
+
+object IngestionBatchAliasesTable : Table("ingestion_batch_aliases") {
+    val sourceInstanceId = integer("source_instance_id").references(SourceInstancesTable.id)
+    val batchExternalId = text("batch_external_id")
+    val batchId = integer("batch_id").references(IngestionBatchesTable.id)
+    override val primaryKey = PrimaryKey(sourceInstanceId, batchExternalId)
 }
 
 object IngestionRecordsTable : IntIdTable("ingestion_records") {

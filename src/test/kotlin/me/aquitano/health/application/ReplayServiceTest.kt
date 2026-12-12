@@ -71,11 +71,16 @@ class ReplayServiceTest : PostgresIntegrationTest() {
                 Instant.parse(end),
             )
 
-            assertEquals(1, importRecord("first", steps).ingestionRecordsStored)
+            val first = importRecord("first", steps)
+            assertEquals(1, first.ingestionRecordsStored)
             assertTrue(importRecord("unchanged", steps).duplicateBatch)
             assertEquals(listOf("2026-04-19"), importRecord("zero", StepIntervalDeletion(id, start)).affectedStepSummaryDates)
             assertEquals(0, fixture.config.countRows("canonical_step_day_bucket_contributions"))
             assertTrue(importRecord("first", steps).duplicateBatch)
+            val retry = importRecord("unchanged", steps)
+            assertTrue(retry.duplicateBatch)
+            assertEquals(first.batchId, retry.batchId)
+            assertEquals(0, fixture.config.countRows("step_samples"))
             assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
             assertEquals(0, fixture.config.countRows("step_samples"))
             assertEquals(1, importRecord("restored", steps).ingestionRecordsStored)
