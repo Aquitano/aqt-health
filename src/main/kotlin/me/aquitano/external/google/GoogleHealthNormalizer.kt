@@ -54,10 +54,14 @@ class GoogleHealthNormalizer(
      * second one arrived at its instant is updated rather than duplicated. Ordering by content, not
      * by arrival, gives a re-read of the window the same ids.
      */
-    private fun List<IngestionRecord>.withDistinctTimeKeys(timeKeyPrefix: String): List<IngestionRecord> {
+    private fun List<IngestionRecord>.withDistinctTimeKeys(
+        timeKeyPrefix: String,
+        suffix: (Int, String) -> String = { _, content -> contentKey(content) },
+    ): List<IngestionRecord> {
         val shared =
             filter { it.providerRecordId?.startsWith(timeKeyPrefix) == true }
                 .groupBy { it.providerRecordId }
+                .filterValues { it.size > 1 }
                 .mapValues { (_, sharing) -> sharing.distinct() }
                 .filterValues { it.size > 1 }
         if (shared.isEmpty()) return this
@@ -68,7 +72,9 @@ class GoogleHealthNormalizer(
                     contentByRecord.entries
                         .sortedBy { it.value }
                         .drop(1)
-                        .map { (record, content) -> record to record.withProviderRecordId("${record.providerRecordId}:${contentKey(content)}") }
+                        .mapIndexed { index, (record, content) ->
+                            record to record.withProviderRecordId("${record.providerRecordId}:${suffix(index + 1, content)}")
+                        }
                 }.toMap()
         return map { renamed[it] ?: it }
     }
@@ -162,13 +168,18 @@ class GoogleHealthNormalizer(
                 val id = providerRecordId(dataType.code, point, at, null)
                 ScalarSample(id, at, metric, value) to point
             }
-        // Resolve equal timestamps on the scalar alone so optional metadata cannot change its detail ID.
-        val samples = readings.map { it.first }.withDistinctTimeKeys("${dataType.code}:")
+        val prefix = "${dataType.code}:"
+        val samples = readings.map { it.first }.withDistinctTimeKeys(prefix)
+        // Identical scalar values can have distinct contexts. Sorted positions survive edits to the metadata.
+        val details =
+            readings
+                .mapIndexed { index, (reading, point) ->
+                    DataPoint("${samples[index].providerRecordId}:detail", dataType.code, reading.measuredAt, data = point)
+                }.withDistinctTimeKeys(prefix) { position, _ -> position.toString() }
         return buildList(readings.size * 2) {
-            readings.forEachIndexed { index, (reading, point) ->
-                val sample = samples[index]
+            samples.forEachIndexed { index, sample ->
                 add(sample)
-                add(DataPoint("${sample.providerRecordId}:detail", dataType.code, reading.measuredAt, data = point))
+                add(details[index])
             }
         }
     }

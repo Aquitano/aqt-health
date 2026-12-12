@@ -48,6 +48,14 @@ class GoogleHealthNormalizerTest {
             assertTrue("mealType" !in detail.data.getValue("bloodGlucose").jsonObject)
         }
         assertAcceptedByIngestion(corrected)
+
+        val breakfast = reading(95, ""","mealType":"BREAKFAST"""")
+        val lunch = reading(95, ""","mealType":"LUNCH"""")
+        val tied = records(breakfast, lunch).filterIsInstance<DataPoint>()
+        assertEquals(2, tied.map { it.providerRecordId }.distinct().size)
+        assertEquals(tied.toSet(), records(lunch, breakfast).filterIsInstance<DataPoint>().toSet())
+        val updated = records(lunch, reading(95)).filterIsInstance<DataPoint>()
+        assertEquals(tied.map { it.providerRecordId }.toSet(), updated.map { it.providerRecordId }.toSet())
     }
 
     @Test
