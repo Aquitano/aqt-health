@@ -33,7 +33,7 @@ class GoogleScheduleDataTypesMigrationTest : PostgresIntegrationTest() {
         }
 
     @Test
-    fun schedulesOnThePreviousGoogleDefaultsGainEachMissingDailyMetricAndActivityTypeOnce() =
+    fun schedulesOnThePreviousGoogleDefaultsGainEachNewTypeOnce() =
         runBlocking {
             val database = openDatabase()
             val repository = ScheduledSyncRepository(database)
@@ -47,10 +47,11 @@ class GoogleScheduleDataTypesMigrationTest : PostgresIntegrationTest() {
             ).forEach { (instance, dataTypes) ->
                 repository.upsertConfig("google-health", instance, true, dataTypes, 1_440, 7, now, now)
             }
-            val migration =
-                checkNotNull(javaClass.getResource("/db/migration/V42__schedule_google_daily_metrics_and_activity.sql")).readText()
-
-            repeat(2) { transaction(database) { exec(migration) } }
+            val migrations = listOf("V42__schedule_google_daily_metrics_and_activity", "V46__schedule_google_health_data")
+            migrations.forEach { name ->
+                val migration = checkNotNull(javaClass.getResource("/db/migration/$name.sql")).readText()
+                repeat(2) { transaction(database) { exec(migration) } }
+            }
 
             assertEquals(GoogleHealthDataType.codes, repository.getConfig("google-health", "full")?.dataTypes)
             assertEquals(GoogleHealthDataType.codes.sorted(), repository.getConfig("google-health", "with-oxygen")?.dataTypes?.sorted())

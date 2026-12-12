@@ -20,6 +20,80 @@ import kotlin.test.assertNotNull
 
 class ReadApiRouteTest : PostgresIntegrationTest() {
     @Test
+    fun overlappingWorkoutsAndTheirExercisesRemainQueryableBySource() =
+        testApplication {
+            configureTestApplication()
+            listOf("google_health", "health_connect", "hevy").forEachIndexed { index, provider ->
+                val response =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"$provider","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                             "records":[{"type":"workout","title":"$provider","providerRecordId":"gym",
+                               "startAt":"2026-04-19T23:00:00Z","endAt":"2026-04-20T00:00:00Z",
+                               "exercises":[{"title":"Lift $index","sets":[{"type":"normal","reps":6}]}]}]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, response.status)
+            }
+            val day = "/api/v2/health/day?date=2026-04-20&timezone=Europe/Berlin&modules=workouts"
+            val all = authorizedGet(day).jsonBody()
+            val fromPhone = authorizedGet("$day&provider=health-connect").jsonBody()
+            assertEquals(3, all.getValue("workouts").jsonArray.size)
+            assertEquals(1, fromPhone.getValue("workouts").jsonArray.size)
+            assertEquals(3, authorizedGet("/api/v2/workouts").items().size)
+            assertEquals(1, authorizedGet("/api/v2/workouts?provider=google-health").items().size)
+            val lift = authorizedGet("/api/v2/workouts/exercises?provider=health-connect").items().single().jsonObject
+            assertEquals("Lift 1", lift.getValue("title").jsonPrimitive.content)
+        }
+
+    @Test
+    fun dataPointCoverageAndPagesUseOnlyCurrentVersions() =
+        testApplication {
+            configureTestApplication()
+            for ((id, kcal) in listOf(1 to 100, 2 to 200, 1 to 120)) {
+                val response =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"health_connect","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                             "records":[{"type":"data_point","providerRecordId":"meal-$id","dataType":"nutrition",
+                               "startAt":"2026-04-19T12:00:00Z","data":{"kcal":$kcal}}]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, response.status)
+            }
+            val coverage = authorizedGet("/api/v2/data-points/catalog").items().single().jsonObject
+            assertEquals(2, coverage.getValue("count").jsonPrimitive.int)
+            val path = "/api/v2/data-points?dataType=nutrition&limit=1"
+            val first = authorizedGet(path).jsonBody()
+            val cursor =
+                first
+                    .getValue("meta")
+                    .jsonObject
+                    .getValue("nextCursor")
+                    .jsonPrimitive.content
+            val second = authorizedGet("$path&cursor=$cursor").items()
+            val meals = first.getValue("items").jsonArray + second
+            assertEquals(
+                listOf(200, 120),
+                meals.map {
+                    it.jsonObject
+                        .getValue("data")
+                        .jsonObject
+                        .getValue("kcal")
+                        .jsonPrimitive.int
+                },
+            )
+        }
+
+    @Test
     fun trendTotalsRoundLegacyFractionalContributionsOnlyAfterSummingTheRange() =
         testApplication {
             val database = configureTestApplication()
@@ -386,7 +460,7 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             )
 
             val allModules = authorizedGet("/api/v2/health/day?date=2026-04-19&timezone=UTC").jsonBody()
-            assertEquals(setOf("steps", "heartRate", "weight", "sleep"), allModules["modules"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet())
+            assertEquals(setOf("steps", "heartRate", "weight", "sleep", "workouts"), allModules["modules"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet())
 
             val stepsOnly =
                 authorizedGet("/api/v2/health/day?date=2026-04-19&timezone=UTC&modules=steps")

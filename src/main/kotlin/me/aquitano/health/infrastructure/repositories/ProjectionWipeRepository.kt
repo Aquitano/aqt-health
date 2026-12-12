@@ -1,11 +1,14 @@
 package me.aquitano.health.infrastructure.repositories
 
+import me.aquitano.health.application.metric.details.belongsToSeries
+import me.aquitano.health.application.metric.details.deleteSeriesSamples
 import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarMetricRegistry
 import me.aquitano.health.infrastructure.database.tables.ActivitySummariesTable
 import me.aquitano.health.infrastructure.database.tables.BloodPressureMeasurementsTable
 import me.aquitano.health.infrastructure.database.tables.DailyMetricValuesTable
+import me.aquitano.health.infrastructure.database.tables.RecordDetails
 import me.aquitano.health.infrastructure.database.tables.ScalarSamplesTable
 import me.aquitano.health.infrastructure.database.tables.SleepSessionsTable
 import me.aquitano.health.infrastructure.database.tables.SleepSummariesTable
@@ -16,6 +19,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.not
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import java.time.Instant
 import java.time.LocalDate
@@ -38,6 +42,15 @@ class ProjectionWipeRepository {
         val wipedScalars = mutableListOf<ScalarSampleTouch>()
         recordTypes.forEach { recordType ->
             when (recordType) {
+                RecordTypes.WORKOUT, RecordTypes.DATA_POINT -> {
+                    val filter =
+                        with(RecordDetails) {
+                            (RecordDetails.recordType eq recordType) and (startAt greaterEq start) and (startAt less end)
+                        }
+                    if (recordType == RecordTypes.DATA_POINT) wipedScalars += deleteSeriesSamples(filter)
+                    RecordDetails.deleteWhere { filter }
+                }
+
                 RecordTypes.STEP_INTERVAL -> {
                     StepSamplesTable.deleteWhere {
                         (startAt greaterEq start) and (startAt less end)
@@ -78,7 +91,8 @@ class ProjectionWipeRepository {
                     ScalarSamplesTable.deleteWhere {
                         (measuredAt greaterEq start) and
                             (measuredAt less end) and
-                            (metricType inList ScalarMetricRegistry.metricTypes)
+                            (metricType inList ScalarMetricRegistry.metricTypes) and
+                            not(belongsToSeries())
                     }
                     ScalarMetricRegistry.metricTypes.mapTo(wipedScalars) { ScalarSampleTouch(it, dayStart, dayEnd) }
                 }

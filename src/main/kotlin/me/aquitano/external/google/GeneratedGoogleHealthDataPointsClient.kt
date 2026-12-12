@@ -57,17 +57,19 @@ class GeneratedGoogleHealthClient(
         to: Instant,
         pageSize: Int,
     ): GoogleHealthFetchResult =
-        when (val fetch = dataType.fetch) {
-            is GoogleHealthFetch.Reconcile -> reconcile(service, dataType, fetch.filter(from, to), pageSize)
+        when (dataType.fetch) {
             GoogleHealthFetch.ActivityRollUp -> activityRollUp(service, dataType, from, to)
+            else -> reconcile(service, dataType, from, to, pageSize)
         }
 
     private fun reconcile(
         service: GoogleHealthDataPointsService,
         dataType: GoogleHealthDataType,
-        filter: String,
+        from: Instant,
+        to: Instant,
         pageSize: Int,
     ): GoogleHealthFetchResult {
+        val filter = dataType.filter(from, to)
         val pages = mutableListOf<GoogleHealthPage>()
         val dataPoints = mutableListOf<JsonObject>()
         val seenPageTokens = mutableSetOf<String>()
@@ -94,7 +96,22 @@ class GeneratedGoogleHealthClient(
                     }.build()
 
             val response = callUpstream(dataType) { service.reconcileDataPoints(request) }
-            val pageDataPoints = response.dataPointsList.map(::toJson)
+            val pageDataPoints =
+                response.dataPointsList.mapNotNull { point ->
+                    val interval =
+                        when (dataType) {
+                            GoogleHealthDataType.Exercise -> point.exercise.interval
+                            GoogleHealthDataType.NutritionLog -> point.nutritionLog.interval
+                            GoogleHealthDataType.HydrationLog -> point.hydrationLog.interval
+                            else -> null
+                        }
+                    if (interval != null) {
+                        if (!interval.hasStartTime()) return@mapNotNull null
+                        val start = interval.startTime.let { Instant.ofEpochSecond(it.seconds, it.nanos.toLong()) }
+                        if (start < from || start >= to) return@mapNotNull null
+                    }
+                    toJson(point)
+                }
             val nextPageToken =
                 response.nextPageToken.takeIf { it.isNotBlank() }
 
@@ -147,7 +164,7 @@ class GeneratedGoogleHealthClient(
                 .build()
         val byDate = sortedMapOf<String, MutableMap<String, JsonElement>>()
         val pages =
-            GoogleHealthFetch.ActivityRollUp.rollUpTypes.mapIndexed { pageIndex, rollUpType ->
+            activityRollUpTypes.mapIndexed { pageIndex, rollUpType ->
                 val request =
                     DailyRollUpDataPointsRequest
                         .newBuilder()

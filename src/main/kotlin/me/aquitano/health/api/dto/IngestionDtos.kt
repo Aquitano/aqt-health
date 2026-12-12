@@ -4,6 +4,7 @@ import io.ktor.openapi.*
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import me.aquitano.health.domain.BatchStatus
 
 @Serializable
@@ -21,6 +22,74 @@ data class IngestionBatchRequest(
 sealed class IngestionRecord {
     abstract val providerRecordId: String?
 }
+
+@Serializable
+@SerialName("workout")
+data class Workout(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val startAt: String,
+    @JsonSchema.Format("date-time")
+    val endAt: String,
+    val title: String,
+    val activityType: String? = null,
+    val notes: String? = null,
+    val routineId: String? = null,
+    val exercises: List<WorkoutExercise> = emptyList(),
+    val details: JsonObject? = null,
+) : IngestionRecord()
+
+@Serializable
+data class WorkoutExercise(
+    val title: String,
+    val exerciseTemplateId: String? = null,
+    val supersetId: Int? = null,
+    val notes: String? = null,
+    val sets: List<WorkoutSet> = emptyList(),
+)
+
+internal const val MAX_WORKOUT_WEIGHT_KG = 1_000_000.0
+
+@Serializable
+data class WorkoutSet(
+    val type: String,
+    @JsonSchema.Minimum(-MAX_WORKOUT_WEIGHT_KG)
+    @JsonSchema.Maximum(MAX_WORKOUT_WEIGHT_KG)
+    val weightKg: Double? = null,
+    val reps: Int? = null,
+    val distanceMeters: Double? = null,
+    val durationSeconds: Double? = null,
+    val rpe: Double? = null,
+    val customMetric: Double? = null,
+)
+
+@Serializable
+@SerialName("workout_deletion")
+data class WorkoutDeletion(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+@Serializable
+@SerialName("step_interval_deletion")
+data class StepIntervalDeletion(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+@Serializable
+@SerialName("data_point")
+data class DataPoint(
+    override val providerRecordId: String,
+    val dataType: String,
+    @JsonSchema.Format("date-time")
+    val startAt: String,
+    @JsonSchema.Format("date-time")
+    val endAt: String? = null,
+    val data: JsonObject,
+) : IngestionRecord()
 
 @Serializable
 @SerialName("step_interval")

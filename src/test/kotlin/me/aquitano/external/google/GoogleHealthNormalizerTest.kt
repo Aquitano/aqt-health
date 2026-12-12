@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import me.aquitano.health.api.dto.DailyMetric
+import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.api.dto.SleepSession
@@ -19,6 +20,43 @@ import kotlin.test.assertTrue
 
 class GoogleHealthNormalizerTest {
     private val normalizer = GoogleHealthNormalizer()
+
+    @Test
+    fun glucoseDetailsKeepTheirSampleIdsWhenMealContextDisappearsAtASharedTimestamp() {
+        fun reading(
+            glucose: Int,
+            metadata: String = "",
+        ) = dataPointJson(
+            """
+            {"bloodGlucose":{
+              "sampleTime":{"physicalTime":"2026-04-01T08:30:00Z"},
+              "bloodGlucoseMilligramsPerDeciliter":$glucose$metadata
+            }}
+            """,
+        )
+
+        fun records(vararg points: JsonObject) = normalizer.normalize(GoogleHealthFetchResult(GoogleHealthDataType.BloodGlucose, emptyList(), points.toList()))
+
+        val original = records(reading(95, ""","mealType":"BREAKFAST""""), reading(90))
+        val corrected = records(reading(90), reading(95))
+        assertEquals(4, corrected.size)
+        assertEquals(original.map { it.providerRecordId }.toSet(), corrected.map { it.providerRecordId }.toSet())
+        for ((sample, detail) in corrected.chunked(2)) {
+            assertIs<ScalarSample>(sample)
+            assertIs<DataPoint>(detail)
+            assertEquals("${sample.providerRecordId}:detail", detail.providerRecordId)
+            assertTrue("mealType" !in detail.data.getValue("bloodGlucose").jsonObject)
+        }
+        assertAcceptedByIngestion(corrected)
+
+        val breakfast = reading(95, ""","mealType":"BREAKFAST"""")
+        val lunch = reading(95, ""","mealType":"LUNCH"""")
+        val tied = records(breakfast, lunch).filterIsInstance<DataPoint>()
+        assertEquals(2, tied.map { it.providerRecordId }.distinct().size)
+        assertEquals(tied.toSet(), records(lunch, breakfast).filterIsInstance<DataPoint>().toSet())
+        val updated = records(lunch, reading(95)).filterIsInstance<DataPoint>()
+        assertEquals(tied.map { it.providerRecordId }.toSet(), updated.map { it.providerRecordId }.toSet())
+    }
 
     @Test
     fun heartRateVariabilityBecomesAnRmssdSample() {

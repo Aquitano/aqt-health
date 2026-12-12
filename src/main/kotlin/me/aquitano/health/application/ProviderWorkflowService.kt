@@ -25,13 +25,17 @@ class ProviderWorkflowService(
 ) {
     private val random = SecureRandom()
 
+    private fun oauthProvider(code: String): OAuthHealthProvider {
+        val provider = providerRegistry.getProvider(code) ?: throw NotFoundException("Provider '$code' not found")
+        return provider as? OAuthHealthProvider
+            ?: throw ConflictException("provider_uses_api_key", "Manage the ${provider.descriptor.displayName} API key on the server")
+    }
+
     suspend fun startOAuth(
         providerCode: String,
         now: Instant,
     ): ProviderOAuthStartResponse {
-        val provider =
-            providerRegistry.getProvider(providerCode)
-                ?: throw NotFoundException("Provider '$providerCode' not found")
+        val provider = oauthProvider(providerCode)
 
         val state = randomState()
         val expiresAt = now.plus(Duration.ofMinutes(10))
@@ -62,9 +66,7 @@ class ProviderWorkflowService(
         error: String?,
         now: Instant,
     ): ProviderOAuthCallbackResponse {
-        val provider =
-            providerRegistry.getProvider(providerCode)
-                ?: throw NotFoundException("Provider '$providerCode' not found")
+        val provider = oauthProvider(providerCode)
 
         if (!error.isNullOrBlank()) {
             logger.warnWithContext(
@@ -123,9 +125,7 @@ class ProviderWorkflowService(
         providerInstanceId: String,
         now: Instant,
     ): ProviderDisconnectResponse {
-        val provider =
-            providerRegistry.getProvider(providerCode)
-                ?: throw NotFoundException("Provider '$providerCode' not found")
+        val provider = oauthProvider(providerCode)
         val normalizedCode = normalizeProviderCode(providerCode)
         providerOAuthRepository.accountByProviderInstanceForStatus(
             providerCode = normalizedCode,
@@ -149,8 +149,7 @@ class ProviderWorkflowService(
         providerInstanceId: String,
         now: Instant,
     ): ProviderOAuthStartResponse {
-        providerRegistry.getProvider(providerCode)
-            ?: throw NotFoundException("Provider '$providerCode' not found")
+        oauthProvider(providerCode)
         val normalizedCode = normalizeProviderCode(providerCode)
         providerOAuthRepository.accountByProviderInstanceForStatus(
             providerCode = normalizedCode,
@@ -173,7 +172,10 @@ class ProviderWorkflowService(
  */
 val MAX_PROVIDER_SYNC_RANGE: Duration = Duration.ofDays(1095)
 
-internal fun ProviderSyncRequest.toDomain(now: Instant): DomainProviderSyncRequest {
+internal fun ProviderSyncRequest.toDomain(
+    now: Instant,
+    provider: HealthProvider? = null,
+): DomainProviderSyncRequest {
     val issues = mutableListOf<ValidationIssue>()
     val parsedFrom = from?.let { parseInstant(it, "from", issues) }
     val parsedTo = to?.let { parseInstant(it, "to", issues) }
@@ -182,7 +184,8 @@ internal fun ProviderSyncRequest.toDomain(now: Instant): DomainProviderSyncReque
     val resolvedTo: Instant
     if (parsedFrom == null && parsedTo == null && issues.isEmpty()) {
         resolvedTo = now
-        resolvedFrom = now.minus(Duration.ofDays(7))
+        val lookback = Duration.ofDays(7)
+        resolvedFrom = provider?.initialSyncFrom(now, lookback) ?: now.minus(lookback)
     } else {
         resolvedFrom = parsedFrom ?: run {
             issues.add(
@@ -214,7 +217,7 @@ internal fun ProviderSyncRequest.toDomain(now: Instant): DomainProviderSyncReque
                 message = "must be before to",
             ),
         )
-    } else if (Duration.between(resolvedFrom, resolvedTo) > MAX_PROVIDER_SYNC_RANGE) {
+    } else if (parsedFrom != null && Duration.between(resolvedFrom, resolvedTo) > MAX_PROVIDER_SYNC_RANGE) {
         issues.add(
             ValidationIssue(
                 field = "from",

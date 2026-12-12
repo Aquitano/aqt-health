@@ -2,7 +2,9 @@ package me.aquitano.external.google
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.application.HealthProviderRegistry
+import me.aquitano.health.application.MetricCatalogBootstrap
 import me.aquitano.health.application.ProviderWorkflowService
 import me.aquitano.health.application.providersync.RefreshedTokenSet
 import me.aquitano.health.domain.ConflictException
@@ -19,6 +21,7 @@ import me.aquitano.health.test.PostgresIntegrationTest
 import me.aquitano.health.test.PostgresTestDatabase
 import me.aquitano.health.test.TEST_TOKEN_ENCRYPTION_KEY
 import me.aquitano.health.test.countRows
+import me.aquitano.health.test.execute
 import me.aquitano.health.test.ingestionService
 import me.aquitano.health.test.queryInt
 import me.aquitano.health.test.queryString
@@ -214,6 +217,183 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
                         "('weight', 'body_fat', 'muscle', 'water', 'visceral_fat')",
                 ),
             )
+        }
+
+    @Test
+    fun refreshingUnnamedReadingsReplacesObsoleteValuesAndDetailsAtTheSameInstant() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.BloodGlucose
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code), refresh = true)
+
+            suspend fun refresh(vararg points: JsonObject) {
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points.toList()))
+                fixture.provider.sync(request, fixture.now)
+            }
+
+            val breakfast = glucosePoint(95, "BREAKFAST")
+            val lunch = glucosePoint(95, "LUNCH")
+            val meals =
+                "SELECT normalized_record_json #>> '{data,bloodGlucose,mealType}' AS meal FROM record_details d JOIN ingestion_records r ON r.id = d.ingestion_record_id"
+            refresh(breakfast, lunch)
+            refresh(glucosePoint(100, "BREAKFAST"), lunch)
+            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(195, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            refresh(lunch, glucosePoint(-1, "BREAKFAST"))
+            assertEquals(195, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            assertEquals("BREAKFAST,LUNCH", fixture.databaseConfig.queryString("SELECT string_agg(meal, ',' ORDER BY meal) FROM ($meals) labels"))
+            refresh(lunch, breakfast)
+            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
+            refresh(glucosePoint(95), glucosePoint(95))
+            assertEquals(1, fixture.databaseConfig.countRows("record_details"))
+            assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
+            assertNull(fixture.databaseConfig.queryString(meals))
+        }
+
+    @Test
+    fun manualBackfillKeepsNamedReadingsAndRetriesIncompleteGroups() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.Weight
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code))
+
+            suspend fun backfill(
+                vararg points: JsonObject,
+                refresh: Boolean = false,
+            ) {
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points.toList()))
+                fixture.provider.sync(request.copy(refresh = refresh), fixture.now)
+            }
+
+            val weights = "SELECT array_agg(value::int ORDER BY value)::text FROM scalar_samples"
+            val named = weightPoint(83_000.0)
+            val other = weightPoint(80_000.0, name = null)
+            val invalid = weightPoint(-1.0, name = null)
+            backfill(named, other, invalid)
+            assertEquals("{83}", fixture.databaseConfig.queryString(weights))
+            backfill(named, other, weightPoint(70_000.0, name = null))
+            assertEquals("{70,80,83}", fixture.databaseConfig.queryString(weights))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(2, fixture.client.fetchRequests.size)
+            backfill(other, invalid, refresh = true)
+            assertEquals("{70,80,83}", fixture.databaseConfig.queryString(weights))
+            backfill(other, weightPoint(72_000.0, name = null))
+            assertEquals("{72,80,83}", fixture.databaseConfig.queryString(weights))
+            assertEquals(4, fixture.client.fetchRequests.size)
+            backfill(named, other, invalid, refresh = true)
+            backfill(named, other, weightPoint(74_000.0, name = null))
+            assertEquals("{74,80,83}", fixture.databaseConfig.queryString(weights))
+            val afterCorrection = fixture.provider.sync(request, fixture.now)
+            assertTrue(afterCorrection.batches.single().duplicateBatch)
+            assertEquals(6, fixture.client.fetchRequests.size)
+        }
+
+    @Test
+    fun legacyReadingGroupsNeedAFreshSnapshotEvenWhenGoogleReturnsTheSameData() = checkLegacyRefresh(hasWindowKey = true)
+
+    @Test
+    fun anUnkeyedGoogleBatchAlsoInvalidatesNewerSnapshotsOfTheSameDay() = checkLegacyRefresh(hasWindowKey = false)
+
+    private fun checkLegacyRefresh(hasWindowKey: Boolean) =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.Weight
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code))
+
+            suspend fun sync(
+                vararg kg: Int,
+                refresh: Boolean = false,
+            ) {
+                val points = kg.map { weightPoint(it * 1000.0, name = null) }
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points))
+                fixture.provider.sync(request.copy(refresh = refresh), fixture.now)
+            }
+
+            val db = fixture.databaseConfig
+            val clearGroups = "UPDATE ingestion_records SET snapshot_group = NULL, snapshot_group_complete = NULL"
+            sync(60, 70)
+            db.execute(clearGroups)
+            if (!hasWindowKey) db.execute("UPDATE ingestion_batches SET sync_window_key = NULL, sync_content_hash = NULL")
+            sync(60, refresh = true)
+            db.execute(clearGroups)
+            listOf("V50__legacy_google_reading_groups", "V51__invalidate_legacy_google_windows").forEach { migration ->
+                db.execute(checkNotNull(javaClass.getResource("/db/migration/$migration.sql")).readText())
+            }
+            assertEquals(2, db.countRows("scalar_samples"))
+            assertEquals(1, db.queryInt("SELECT count(*) FROM ingestion_records WHERE snapshot_group_complete IS FALSE"))
+
+            sync(60, refresh = true)
+            assertEquals(60, db.queryInt("SELECT sum(value) FROM scalar_samples"))
+            sync(65)
+            assertEquals(65, db.queryInt("SELECT sum(value) FROM scalar_samples"))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(4, fixture.client.fetchRequests.size)
+        }
+
+    @Test
+    fun anUnnamedHeartRateCorrectionRetiresTheOldMotionContext() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.HeartRate
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code), refresh = true)
+            val active = heartRatePoint(null, "ACTIVE")
+            val resting = heartRatePoint(null, "SEDENTARY")
+            fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), listOf(active, resting)))
+            fixture.provider.sync(request, fixture.now)
+            assertEquals(2, fixture.databaseConfig.countRows("scalar_samples"))
+            fixture.client.fetchResults += listOf(fetchResult(type, resting))
+            fixture.provider.sync(request, fixture.now)
+            assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
+            assertEquals("resting", fixture.databaseConfig.queryString("SELECT context FROM scalar_samples"))
+        }
+
+    @Test
+    fun manualBackfillRefreshesLegacyActivityWindowsOnce() =
+        runBlocking {
+            val fixture = Fixture()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val to = Instant.parse("2026-04-02T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = to, dataTypes = listOf("activity"))
+            ingestionService(fixture.database, realDerivedRebuildExecutor(fixture.database)).ingestBatch(
+                IngestionBatchRequest(
+                    provider = GOOGLE_HEALTH_PROVIDER_CODE,
+                    providerInstanceId = "google-user-1",
+                    batchExternalId = "$GOOGLE_HEALTH_PROVIDER_CODE:google-user-1:activity:$from:$to",
+                    ingestedAt = to.toString(),
+                    sourcePayload = buildJsonObject {},
+                    records = emptyList(),
+                ),
+                fixture.now,
+                allowEmptyRecords = true,
+            )
+            val point =
+                buildJsonObject {
+                    put("date", "2026-04-01")
+                    putJsonObject("activeEnergyBurned") { put("kcalSum", 410) }
+                }
+            fixture.client.fetchResults += listOf(fetchResult(GoogleHealthDataType.Activity, point))
+            val first = fixture.provider.sync(request, fixture.now)
+            assertFalse(first.batches.single().duplicateBatch)
+            assertEquals(410, fixture.databaseConfig.queryInt("SELECT active_energy_kcal FROM activity_summaries"))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(1, fixture.client.fetchRequests.size)
         }
 
     @Test
@@ -614,6 +794,17 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
         )
     }
 
+    private fun glucosePoint(
+        glucose: Int,
+        meal: String? = null,
+    ) = buildJsonObject {
+        putJsonObject("bloodGlucose") {
+            putJsonObject("sampleTime") { put("physicalTime", "2026-04-01T08:30:00Z") }
+            put("bloodGlucoseMilligramsPerDeciliter", glucose)
+            if (meal != null) put("mealType", meal)
+        }
+    }
+
     private fun stepsPoint(
         name: String = "google-steps-1",
         startAt: String = "2026-04-01T08:00:00Z",
@@ -662,28 +853,34 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             }
         }
 
-    private fun heartRatePoint(): JsonObject =
+    private fun heartRatePoint(
+        name: String? = "google-hr-1",
+        motionContext: String = "SEDENTARY",
+    ): JsonObject =
         buildJsonObject {
-            put("dataPointName", "google-hr-1")
+            if (name != null) put("dataPointName", name)
             putJsonObject("heartRate") {
                 putJsonObject("sampleTime") {
                     put("physicalTime", "2026-04-01T08:30:00Z")
                 }
                 put("beatsPerMinute", "62")
                 putJsonObject("metadata") {
-                    put("motionContext", "SEDENTARY")
+                    put("motionContext", motionContext)
                 }
             }
         }
 
-    private fun weightPoint(): JsonObject =
+    private fun weightPoint(
+        grams: Double = 82400.0,
+        name: String? = "google-weight-1",
+    ): JsonObject =
         buildJsonObject {
-            put("dataPointName", "google-weight-1")
+            if (name != null) put("dataPointName", name)
             putJsonObject("weight") {
                 putJsonObject("sampleTime") {
                     put("physicalTime", "2026-04-01T07:00:00Z")
                 }
-                put("weightGrams", 82400.0)
+                put("weightGrams", grams)
             }
         }
 

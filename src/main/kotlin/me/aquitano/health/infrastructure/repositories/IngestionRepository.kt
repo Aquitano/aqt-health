@@ -7,6 +7,7 @@ import me.aquitano.health.domain.NewIngestionRecord
 import me.aquitano.health.domain.RequestValidationException
 import me.aquitano.health.domain.ValidationIssue
 import me.aquitano.health.domain.ValidationIssueCodes
+import me.aquitano.health.infrastructure.database.tables.IngestionBatchAliasesTable
 import me.aquitano.health.infrastructure.database.tables.IngestionBatchesTable
 import me.aquitano.health.infrastructure.database.tables.IngestionRecordsTable
 import me.aquitano.health.infrastructure.database.tables.SourceInstancesTable
@@ -107,6 +108,59 @@ class IngestionRepository {
             .map(::toExistingBatch)
             .singleOrNull()
 
+    // Manual IDs end in the UTC timestamp. Release every end time for this window, leaving :run:<id> batches intact.
+    fun invalidateManualWindow(
+        sourceInstanceId: Int,
+        windowKey: String,
+    ) {
+        TransactionManager.current().exec(
+            """
+            UPDATE ingestion_batches
+            SET batch_external_id = batch_external_id || '#deferred:' || id, updated_at = now()
+            WHERE source_instance_id = ? AND sync_window_key = ?
+              AND status = 'processed' AND batch_external_id LIKE '%Z'
+            """.trimIndent(),
+            listOf(IntegerColumnType() to sourceInstanceId, TextColumnType() to windowKey),
+        )
+    }
+
+    // Both the original batch and its aliases claim the same upload ID, in separate tables.
+    fun lockImportRequest(
+        sourceInstanceId: Int,
+        externalId: String,
+    ) {
+        TransactionManager.current().exec(
+            "SELECT pg_advisory_xact_lock(hashtextextended(?, $sourceInstanceId))",
+            listOf(TextColumnType() to externalId),
+        )
+    }
+
+    // A retry must return the original result even if another import has since corrected the records.
+    fun reusableImportBatchId(
+        sourceInstanceId: Int,
+        externalId: String?,
+        snapshot: IngestionSnapshot,
+    ): Int? {
+        val aliases = IngestionBatchAliasesTable
+        if (externalId != null) {
+            val saved =
+                aliases
+                    .select(aliases.batchId)
+                    .where { (aliases.sourceInstanceId eq sourceInstanceId) and (aliases.batchExternalId eq externalId) }
+                    .singleOrNull()
+            if (saved != null) return saved[aliases.batchId]
+        }
+        val id = reusableSyncBatchId(sourceInstanceId, snapshot.windowKey, snapshot.contentHash) ?: return null
+        if (externalId != null) {
+            aliases.insert {
+                it[aliases.sourceInstanceId] = sourceInstanceId
+                it[aliases.batchExternalId] = externalId
+                it[aliases.batchId] = id
+            }
+        }
+        return id
+    }
+
     /** The latest processed batch for the window, when its snapshot still matches [contentHash]. */
     fun reusableSyncBatchId(
         sourceInstanceId: Int,
@@ -144,6 +198,7 @@ class IngestionRepository {
                         WHERE newer.provider_record_id = snapshot.provider_record_id
                           AND newer.record_type = snapshot.record_type
                           AND newer.id > snapshot.id
+                          AND (snapshot.provider_changed_at IS NULL OR newer.provider_changed_at = snapshot.provider_changed_at)
                           AND batch.source_instance_id = $sourceInstanceId
                           AND batch.status = 'processed'
                           AND ${sameRecordIdentity("newer", "snapshot")}
@@ -209,6 +264,7 @@ class IngestionRepository {
         batchId: Int,
         records: List<NewIngestionRecord>,
         now: Instant,
+        snapshot: IngestionSnapshot? = null,
     ): List<IngestionRecordRef> {
         val refs = records.zip(reserveRecordIds(records.size))
         refs.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
@@ -217,6 +273,10 @@ class IngestionRepository {
                 this[IngestionRecordsTable.batchId] = batchId
                 this[IngestionRecordsTable.recordType] = inserted.record.recordType
                 this[IngestionRecordsTable.providerRecordId] = inserted.record.providerRecordId
+                val group = snapshot?.groupsByRecordId?.get(inserted.record.providerRecordId)
+                this[IngestionRecordsTable.snapshotGroup] = group?.key
+                this[IngestionRecordsTable.snapshotGroupComplete] = group?.complete
+                this[IngestionRecordsTable.providerChangedAt] = snapshot?.changesByRecordId?.get(inserted.record.providerRecordId)?.toDbTimestamp()
                 this[IngestionRecordsTable.normalizedRecordJson] = inserted.normalizedJson
                 this[IngestionRecordsTable.recordStartAt] = inserted.record.recordStartAt?.toDbTimestamp()
                 this[IngestionRecordsTable.recordEndAt] = inserted.record.recordEndAt?.toDbTimestamp()
@@ -227,7 +287,7 @@ class IngestionRepository {
     }
 
     // Reserving ids up front lets the insert skip RETURNING, which would send every row's jsonb back.
-    // ORDER BY keeps them ascending in record order, since the highest id marks a record's newest version.
+    // Keep IDs in record order. They break ties when change timestamps match or are unavailable.
     private fun reserveRecordIds(count: Int): List<Int> {
         if (count == 0) return emptyList()
         val sql = "SELECT nextval(pg_get_serial_sequence('ingestion_records', 'id')) FROM generate_series(1, $count) ORDER BY 1"

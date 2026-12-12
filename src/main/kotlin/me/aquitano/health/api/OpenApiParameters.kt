@@ -4,6 +4,7 @@ package me.aquitano.health.api
 
 import io.ktor.openapi.*
 import io.ktor.utils.io.*
+import me.aquitano.external.hevy.HEVY_PROVIDER_CODE
 import me.aquitano.external.withings.WITHINGS_PROVIDER_CODE
 import me.aquitano.health.api.dto.HealthDayModuleName
 import me.aquitano.health.application.metric.common.IntParamSpec
@@ -28,12 +29,13 @@ internal fun Operation.Builder.providerCodePath() {
     parameters {
         path("providerCode") {
             description =
-                "Provider code. Current examples are `google-health` and `withings`."
+                "Provider code. Hevy uses a server API key. Only Google Health and Withings have OAuth routes."
             schema =
                 stringSchema(
                     enumValues =
                         listOf(
                             "google-health",
+                            HEVY_PROVIDER_CODE,
                             WITHINGS_PROVIDER_CODE,
                         ),
                     example = WITHINGS_PROVIDER_CODE,
@@ -54,10 +56,8 @@ internal fun Operation.Builder.idempotencyKeyHeader() {
 
 internal fun Operation.Builder.readQueryParameters() {
     instantRangeParameters(
-        fromDescription =
-            "Inclusive start timestamp or date. Date-only values are interpreted by the endpoint's query service.",
-        toDescription =
-            "Exclusive end timestamp or date. Date-only values are interpreted by the endpoint's query service.",
+        fromDescription = "Inclusive start timestamp in ISO 8601 format with a UTC offset.",
+        toDescription = "Exclusive end timestamp in ISO 8601 format with a UTC offset.",
     )
     providerFilterParameters()
     latestParameter(
@@ -95,6 +95,25 @@ private fun Operation.Builder.scalarListQueryParameters() {
             description =
                 "Return raw stored samples instead of canonical cross-provider samples. Defaults to false."
             schema = booleanSchema(default = QueryParamSpecs.raw.default, example = false)
+        }
+    }
+}
+
+internal fun Operation.Builder.exerciseQueryParameters(summary: Boolean) {
+    if (summary) {
+        instantRangeParameters("Inclusive workout start timestamp.", "Exclusive workout start timestamp.")
+        providerFilterParameters()
+    } else {
+        readQueryParameters()
+    }
+    parameters {
+        query("exercise") {
+            description = "Case-insensitive substring of an exercise title."
+            schema = stringSchema(example = "bench press")
+        }
+        query("exerciseTemplateId") {
+            description = "Match the exact exercise template, even if the title changed."
+            schema = stringSchema(example = "79D0BB3A")
         }
     }
 }

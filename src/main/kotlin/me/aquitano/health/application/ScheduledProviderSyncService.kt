@@ -46,6 +46,19 @@ class ScheduledProviderSyncService(
     private val repository: ScheduledSyncRepository,
     private val runGuard: ScheduledSyncRunGuard = ScheduledSyncRunGuard(),
 ) {
+    private suspend fun HealthProvider.requireAccount(
+        instanceId: String,
+        allowMissingKey: Boolean,
+    ) {
+        val exists =
+            if (this is OAuthHealthProvider) {
+                providerOAuthRepository.accountByProviderInstanceForStatus(providerCode, instanceId) != null
+            } else {
+                defaultProviderInstanceId == instanceId && (isConfigured() || allowMissingKey)
+            }
+        if (!exists) throw NotFoundException("Provider account '$instanceId' not found")
+    }
+
     suspend fun getConfig(
         providerCode: String,
         providerInstanceId: String,
@@ -54,13 +67,9 @@ class ScheduledProviderSyncService(
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
         val normalizedCode = provider.providerCode
-        providerOAuthRepository.accountByProviderInstanceForStatus(
-            normalizedCode,
-            providerInstanceId,
-        ) ?: throw NotFoundException("Provider account '$providerInstanceId' not found")
-        val config =
-            repository.getConfig(normalizedCode, providerInstanceId)
-                ?: defaultConfig(provider, providerInstanceId)
+        val existing = repository.getConfig(normalizedCode, providerInstanceId)
+        provider.requireAccount(providerInstanceId, allowMissingKey = existing != null)
+        val config = existing ?: defaultConfig(provider, providerInstanceId)
         val checkpoints =
             config.id
                 .takeIf { it > 0 }
@@ -79,12 +88,8 @@ class ScheduledProviderSyncService(
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
         val normalizedCode = provider.providerCode
-        providerOAuthRepository.accountByProviderInstanceForStatus(
-            normalizedCode,
-            providerInstanceId,
-        ) ?: throw NotFoundException("Provider account '$providerInstanceId' not found")
-
         val existing = repository.getConfig(normalizedCode, providerInstanceId)
+        provider.requireAccount(providerInstanceId, allowMissingKey = existing != null && request.enabled == false)
         val enabled = request.enabled ?: existing?.enabled ?: false
         val dataTypes =
             validateDataTypes(
@@ -194,7 +199,20 @@ class ScheduledProviderSyncService(
         var earliestFrom: Instant? = null
         var latestTo: Instant? = null
 
-        for (dataType in config.dataTypes) {
+        val granted =
+            if (provider is OAuthHealthProvider) {
+                providerOAuthRepository
+                    .accountByProviderInstance(provider.providerCode, config.providerInstanceId)
+                    ?.let { provider.grantedDataTypes(it.scope) }
+            } else {
+                null
+            }
+        val selected = config.dataTypes.filter { granted == null || it in granted }
+        if (selected.isEmpty()) {
+            errors += "Reconnect ${provider.descriptor.displayName} to grant access to the scheduled data types"
+            hasNonRetryableError = true
+        }
+        for (dataType in selected) {
             val (from, to) = syncWindow(provider, config, checkpoints[dataType], now)
             earliestFrom = listOfNotNull(earliestFrom, from).minOrNull()
             latestTo = listOfNotNull(latestTo, to).maxOrNull()
@@ -262,7 +280,7 @@ class ScheduledProviderSyncService(
         now: Instant,
     ): Pair<Instant, Instant> {
         val lookback = Duration.ofDays(config.lookbackDays.toLong())
-        val candidateFrom = checkpoint?.checkpointAt?.minus(lookback) ?: now.minus(lookback)
+        val candidateFrom = checkpoint?.checkpointAt?.minus(lookback) ?: provider.initialSyncFrom(now, lookback)
         // Bound forward progress separately from overlap, so maximum lookback still advances.
         val catchUpTo =
             checkpoint

@@ -291,6 +291,7 @@ data class HealthDayResponse(
     val heartRate: HealthDayHeartRateResponse? = null,
     val weight: HealthDayWeightResponse? = null,
     val sleep: HealthDaySleepResponse? = null,
+    val workouts: List<WorkoutResponse>? = null,
 )
 
 @Serializable
@@ -306,6 +307,9 @@ enum class HealthDayModuleName {
 
     @SerialName("sleep")
     Sleep,
+
+    @SerialName("workouts")
+    Workouts,
     ;
 
     val wireName: String get() = serializer().descriptor.getElementName(ordinal)

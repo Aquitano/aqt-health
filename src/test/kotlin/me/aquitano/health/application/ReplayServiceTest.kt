@@ -4,18 +4,28 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import me.aquitano.health.api.dto.ActivitySummary
+import me.aquitano.health.api.dto.DataPoint
 import me.aquitano.health.api.dto.IngestionBatchRequest
+import me.aquitano.health.api.dto.IngestionRecord
 import me.aquitano.health.api.dto.ReplayJobStatusResponse
 import me.aquitano.health.api.dto.ReplayRequest
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.api.dto.SleepSession
 import me.aquitano.health.api.dto.StepInterval
+import me.aquitano.health.api.dto.StepIntervalDeletion
+import me.aquitano.health.api.dto.Workout
+import me.aquitano.health.api.dto.WorkoutDeletion
+import me.aquitano.health.domain.IngestionSnapshot
 import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ReplayJobStatus
 import me.aquitano.health.domain.ReplayScope
 import me.aquitano.health.domain.RequestValidationException
+import me.aquitano.health.domain.SnapshotGroup
 import me.aquitano.health.infrastructure.config.DatabaseConfig
 import me.aquitano.health.infrastructure.repositories.IngestionRepository
 import me.aquitano.health.infrastructure.repositories.PendingDerivedRebuildRepository
@@ -39,6 +49,230 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
+    @Test
+    fun lateGoogleResponsesCannotMoveAnEditedWorkoutAndTrackBackAcrossMidnight() = checkGoogleWorkoutMove(GoogleHistory.Live)
+
+    @Test
+    fun upgradingAfterATitleEditKeepsTheTrackOnTheNewDay() = checkGoogleWorkoutMove(GoogleHistory.CorrectedBeforeUpgrade)
+
+    @Test
+    fun upgradingWithAStaleGoogleProjectionRecoversTheMovedWorkoutAndTrack() = checkGoogleWorkoutMove(GoogleHistory.StaleBeforeUpgrade)
+
+    @Test
+    fun aNewerWorkoutCanMoveBackBeforeTheLegacyTrackRepair() = checkGoogleWorkoutMove(GoogleHistory.MovedBackOnV53)
+
+    @Test
+    fun upgradingRecoversAnEditedGoogleWorkoutWithoutGps() = checkGoogleWorkoutMove(GoogleHistory.NoGps)
+
+    @Test
+    fun upgradingRecoversAnEditedGoogleWorkoutWhenItsTrackIsCurrent() = checkGoogleWorkoutMove(GoogleHistory.CurrentGps)
+
+    @Test
+    fun upgradingRestoresAGoogleWorkoutMissingAfterAnOldDayReplay() = checkGoogleWorkoutMove(GoogleHistory.ReplayedOldDay)
+
+    private enum class GoogleHistory { Live, CorrectedBeforeUpgrade, StaleBeforeUpgrade, MovedBackOnV53, NoGps, CurrentGps, ReplayedOldDay }
+
+    private fun checkGoogleWorkoutMove(history: GoogleHistory) =
+        runBlocking {
+            val fixture = Fixture()
+            val id = "users/me/dataTypes/exercise/dataPoints/7"
+            val edited = "2026-04-20T00:10:00Z"
+            val original = "2026-04-19T23:50:00Z"
+            val expected = if (history == GoogleHistory.MovedBackOnV53) original else edited
+            val hasTrack = history != GoogleHistory.NoGps && history != GoogleHistory.ReplayedOldDay
+            val expectedRows = if (hasTrack) 2 else 1
+            val query = "SELECT COUNT(*) FROM record_details WHERE start_at = '$expected'"
+
+            suspend fun ingest(
+                start: String,
+                updated: String,
+                title: String = "Run",
+                legacy: Boolean = false,
+                withTrack: Boolean = hasTrack,
+            ) {
+                val end = Instant.parse(start).plusSeconds(1200).toString()
+                val workout = Workout(id, start, end, title, details = buildJsonObject { put("updateTime", updated) })
+                val track = DataPoint(id, "exercise-tcx", start, end, buildJsonObject { put("tcx", start) })
+                val changes = if (legacy) emptyMap() else mapOf(id to Instant.parse(updated))
+                for (record in if (withTrack) listOf(workout, track) else listOf(workout)) {
+                    val type = if (record is Workout) "exercise" else "exercise-tcx"
+                    val key = if (legacy) type else "$type:v2"
+                    fixture.ingestionService.ingestBatch(
+                        IngestionBatchRequest("google_health", "watch", ingestedAt = end, sourcePayload = buildJsonObject {}, records = listOf(record)),
+                        fixture.clock.instant(),
+                        IngestionSnapshot("google_health:watch:$key:$start", updated, changesByRecordId = changes),
+                    )
+                }
+            }
+
+            fun migrate(name: String) {
+                val sql = ReplayServiceTest::class.java.getResource("/db/migration/$name.sql")
+                fixture.config.execute(checkNotNull(sql).readText())
+            }
+
+            suspend fun checkReplay() {
+                assertEquals(expectedRows, fixture.config.queryInt(query))
+                assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+                assertEquals(expectedRows, fixture.config.countRows("record_details"))
+                assertEquals(expectedRows, fixture.config.queryInt(query))
+            }
+
+            val upgrade = history != GoogleHistory.Live
+            if (history == GoogleHistory.CorrectedBeforeUpgrade) ingest(original, "2026-04-20T01:00:00Z", legacy = true)
+            ingest(edited, "2026-04-20T02:00:00Z", legacy = upgrade)
+            if (upgrade) {
+                ingest(edited, "2026-04-20T03:00:00Z", "Night run", legacy = true)
+                if (history != GoogleHistory.CorrectedBeforeUpgrade) {
+                    val staleTrack = hasTrack && history != GoogleHistory.CurrentGps
+                    ingest(original, "2026-04-20T01:00:00Z", legacy = true, withTrack = staleTrack)
+                    val staleRows = fixture.config.queryInt("SELECT COUNT(*) FROM record_details WHERE start_at = '$original'")
+                    assertEquals(if (staleTrack) 2 else 1, staleRows)
+                }
+                migrate("V53__google_exercise_change_times")
+                if (history == GoogleHistory.MovedBackOnV53) {
+                    ingest(original, "2026-04-20T04:00:00Z", withTrack = false)
+                }
+                migrate("V54__recover_google_exercise_tracks")
+                if (history == GoogleHistory.ReplayedOldDay) {
+                    val oldDay = ReplayRequest(scope = ReplayScope.Projections, fromDate = "2026-04-19", toDate = "2026-04-19", wipe = true)
+                    assertEquals(ReplayJobStatus.Completed, fixture.runReplay(oldDay).status)
+                    assertEquals(0, fixture.config.countRows("record_details"))
+                }
+                migrate("V55__recover_google_workout_edits")
+                checkReplay()
+            }
+            ingest(original, "2026-04-20T01:00:00Z")
+            checkReplay()
+        }
+
+    @Test
+    fun anIdenticalDirectUploadSurvivesGoogleGroupCorrectionsAndReplay() =
+        runBlocking {
+            val fixture = Fixture()
+            val at = "2026-04-19T10:00:00Z"
+            val group = SnapshotGroup("blood-glucose:$at:none", complete = true)
+            val first = DataPoint("${group.key}:detail", "blood-glucose", at, data = buildJsonObject {})
+            val second = first.copy(providerRecordId = "${first.providerRecordId}:1")
+
+            suspend fun ingest(
+                records: List<DataPoint>,
+                sync: Boolean,
+            ) {
+                val snapshot = if (sync) IngestionSnapshot("window", "hash", records.associate { it.providerRecordId to group }) else null
+                fixture.ingestionService.ingestBatch(
+                    IngestionBatchRequest("google_health", "watch", ingestedAt = at, sourcePayload = buildJsonObject {}, records = records),
+                    Instant.parse(at),
+                    snapshot,
+                )
+            }
+
+            ingest(listOf(first, second), sync = true)
+            ingest(listOf(second), sync = false)
+            ingest(listOf(first), sync = true)
+            val query = "SELECT string_agg(provider_record_id, ',' ORDER BY provider_record_id) FROM record_details"
+            val before = fixture.config.queryString(query)
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+            assertEquals(before, fixture.config.queryString(query))
+            assertEquals("${first.providerRecordId},${second.providerRecordId}", before)
+        }
+
+    @Test
+    fun anAndroidBackupCanClearStepsAndThenRestoreTheOriginalCount() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = "2026-04-19T10:00:00Z"
+            val end = "2026-04-19T10:20:00Z"
+            val id = "steps:abc:metric"
+            val steps = StepInterval(id, start, end, 100)
+
+            suspend fun importRecord(
+                batch: String,
+                record: IngestionRecord,
+            ) = fixture.ingestionService.ingestBatch(
+                IngestionBatchRequest(
+                    "health_connect",
+                    "watch",
+                    batch,
+                    end,
+                    buildJsonObject { put("format", "health_connect_export.db") },
+                    listOf(record),
+                ),
+                Instant.parse(end),
+            )
+
+            val first = importRecord("first", steps)
+            assertEquals(1, first.ingestionRecordsStored)
+            assertTrue(importRecord("unchanged", steps).duplicateBatch)
+            assertEquals(listOf("2026-04-19"), importRecord("zero", StepIntervalDeletion(id, start)).affectedStepSummaryDates)
+            assertEquals(0, fixture.config.countRows("canonical_step_day_bucket_contributions"))
+            assertTrue(importRecord("first", steps).duplicateBatch)
+            val retry = importRecord("unchanged", steps)
+            assertTrue(retry.duplicateBatch)
+            assertEquals(first.batchId, retry.batchId)
+            assertEquals(0, fixture.config.countRows("step_samples"))
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections, wipe = true)).status)
+            assertEquals(0, fixture.config.countRows("step_samples"))
+            assertEquals(1, importRecord("restored", steps).ingestionRecordsStored)
+            assertEquals(100, fixture.config.queryInt("SELECT SUM(value)::int FROM canonical_step_day_bucket_contributions"))
+        }
+
+    @Test
+    fun correctingAnAndroidSeriesReplacesAllSamplesEvenAcrossReplayDays() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = Instant.parse("2026-04-19T23:59:50Z")
+            val end = start.plusSeconds(60).toString()
+
+            suspend fun ingest(vararg seconds: Long) {
+                val data =
+                    buildJsonObject {
+                        putJsonArray("heart_rate_record_series_table") {
+                            seconds.forEach {
+                                addJsonObject {
+                                    put("epoch_millis", start.plusSeconds(it).toEpochMilli())
+                                    put("beats_per_minute", 80 + it)
+                                }
+                            }
+                        }
+                    }
+                fixture.ingestDetails(end, DataPoint("series", "heart-rate", start.toString(), end, data))
+            }
+            ingest(0, 10)
+            assertEquals(2, fixture.config.countRows("scalar_samples"))
+            ingest(20)
+            assertEquals(1, fixture.config.countRows("scalar_samples"))
+            val parent = fixture.config.queryInt("SELECT ingestion_record_id FROM record_details")
+            fixture.config.execute("DELETE FROM scalar_samples")
+            assertEquals(ReplayJobStatus.Completed, fixture.runReplay(ReplayRequest(scope = ReplayScope.Projections)).status)
+            assertEquals(parent, fixture.config.queryInt("SELECT ingestion_record_id FROM record_details"))
+            assertEquals(parent, fixture.config.queryInt("SELECT ingestion_record_id FROM scalar_samples"))
+            assertEquals(100, fixture.config.queryInt("SELECT value FROM canonical_scalar_samples"))
+            for ((day, type) in listOf("2026-04-20" to RecordTypes.SCALAR, "2026-04-19" to RecordTypes.DATA_POINT)) {
+                val request = ReplayRequest(scope = ReplayScope.Projections, fromDate = day, toDate = day, metricTypes = listOf(type), wipe = true)
+                assertEquals(ReplayJobStatus.Completed, fixture.runReplay(request).status)
+                assertEquals(1, fixture.config.countRows("scalar_samples"))
+                assertEquals(100, fixture.config.queryInt("SELECT value FROM canonical_scalar_samples"))
+            }
+        }
+
+    @Test
+    fun replayOfAnOlderDayRestoresTheDetailsAndHonorsLaterWorkoutDeletions() =
+        runBlocking {
+            val fixture = Fixture()
+            val start = "2026-04-19T10:00:00Z"
+            val end = "2026-04-19T11:00:00Z"
+            val deleted = "2026-04-23T09:00:00Z"
+            fixture.ingestDetails(end, Workout("w1", start, end, "Run"), DataPoint("p1", "speed", start, data = buildJsonObject {}))
+            fixture.ingestDetails(deleted, WorkoutDeletion("w1", deleted))
+            val result =
+                fixture.runReplay(
+                    ReplayRequest(scope = ReplayScope.Projections, fromDate = "2026-04-19", toDate = "2026-04-19", wipe = true),
+                )
+            assertEquals(ReplayJobStatus.Completed, result.status)
+            assertEquals(1, fixture.config.countRows("record_details"))
+            assertEquals("p1", fixture.config.queryString("SELECT provider_record_id FROM record_details"))
+        }
+
     @Test
     fun wipeRepreparesWhenIngestionCommitsAfterTheSnapshotWasRead() =
         runBlocking {
@@ -200,7 +434,7 @@ class ReplayServiceTest : PostgresIntegrationTest() {
         val database: Database = openDatabase(config)
         val clock = Clock.systemUTC()
         private val derivedRebuildExecutor = realDerivedRebuildExecutor(database)
-        private val ingestionService = ingestionService(database, derivedRebuildExecutor)
+        val ingestionService = ingestionService(database, derivedRebuildExecutor)
         val replayService =
             ReplayService(
                 database = database,
@@ -213,6 +447,16 @@ class ReplayServiceTest : PostgresIntegrationTest() {
                 projectionWipeRepository = ProjectionWipeRepository(),
                 clock = clock,
             )
+
+        suspend fun ingestDetails(
+            at: String,
+            vararg records: IngestionRecord,
+        ) {
+            ingestionService.ingestBatch(
+                IngestionBatchRequest("health_connect", "watch", ingestedAt = at, sourcePayload = buildJsonObject {}, records = records.toList()),
+                Instant.parse(at),
+            )
+        }
 
         suspend fun ingestMixedBatch() {
             ingestionService.ingestBatch(

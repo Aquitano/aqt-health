@@ -11,6 +11,25 @@ sealed interface HealthRecord {
     val recordEndAt: Instant?
 }
 
+/** Search fields for records whose complete contents stay in the ingestion log. */
+data class DetailedRecord(
+    override val providerRecordId: String,
+    override val recordType: String,
+    override val recordStartAt: Instant,
+    override val recordEndAt: Instant?,
+    val dataType: String,
+    val samples: List<ScalarSampleRecord> = emptyList(),
+) : HealthRecord
+
+/** Uses the original record type and ID so replay cannot restore an older version. */
+data class RecordDeletion(
+    override val providerRecordId: String,
+    override val recordType: String,
+    override val recordStartAt: Instant,
+) : HealthRecord {
+    override val recordEndAt: Instant? = null
+}
+
 data class StepIntervalRecord(
     override val providerRecordId: String?,
     val startAt: Instant,

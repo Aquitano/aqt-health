@@ -19,6 +19,7 @@ import me.aquitano.health.domain.ConflictException
 import me.aquitano.health.domain.NotFoundException
 import me.aquitano.health.domain.ProviderSyncItem
 import me.aquitano.health.domain.ProviderSyncProgressSink
+import me.aquitano.health.domain.RequestValidationException
 import me.aquitano.health.domain.SyncJobStatus
 import me.aquitano.health.domain.SyncStatus
 import me.aquitano.health.infrastructure.logging.*
@@ -82,7 +83,7 @@ class ProviderSyncJobService(
         val provider =
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
-        val domainRequest = request.toDomain(now)
+        val domainRequest = request.toDomain(now, provider)
         val requestHash = syncRequestHash(request)
         if (idempotencyKey != null) {
             repository
@@ -197,7 +198,11 @@ class ProviderSyncJobService(
                 emptyCount = 0,
                 errorCount = 1,
                 summaryJson = null,
-                errorMessage = exception.message ?: "Provider sync failed.",
+                errorMessage =
+                    when (exception) {
+                        is RequestValidationException -> exception.issues.joinToString(", ") { "${it.field} ${it.message}" }
+                        else -> exception.message ?: "Provider sync failed."
+                    },
                 now = clock.instant(),
             )
             providerSyncJobLogger.warnWithContext(

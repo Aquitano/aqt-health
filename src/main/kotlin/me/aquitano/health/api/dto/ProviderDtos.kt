@@ -19,6 +19,7 @@ data class ProviderDescriptorResponse(
     val defaultDataTypes: List<String>,
     val maxSyncRangeDays: Int,
     val supportsPageSize: Boolean,
+    val authentication: String,
 )
 
 @Serializable
@@ -56,6 +57,7 @@ data class ProviderAccountStatusResponse(
     val lastTokenRefreshStatus: String? = null,
     val lastAuthErrorCode: String? = null,
     val lastAuthErrorMessage: String? = null,
+    val availableDataTypes: List<String> = emptyList(),
 )
 
 @Serializable

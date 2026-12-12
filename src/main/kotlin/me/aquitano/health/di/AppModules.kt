@@ -8,6 +8,8 @@ import io.ktor.client.plugins.logging.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import me.aquitano.external.google.*
+import me.aquitano.external.hevy.HevyClient
+import me.aquitano.external.hevy.HevyProvider
 import me.aquitano.external.withings.KtorWithingsClient
 import me.aquitano.external.withings.WITHINGS_PROVIDER_CODE
 import me.aquitano.external.withings.WithingsNormalizer
@@ -24,6 +26,8 @@ import me.aquitano.health.application.metric.daily.DailyMetricQueryService
 import me.aquitano.health.application.metric.daily.repository.DailyMetricReadRepository
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
 import me.aquitano.health.application.metric.dashboard.DashboardQueryService
+import me.aquitano.health.application.metric.details.RecordDetailsQueryService
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
 import me.aquitano.health.application.metric.scalar.ScalarMetricQueryService
 import me.aquitano.health.application.metric.scalar.ScalarSampleReadRepository
 import me.aquitano.health.application.metric.scalar.ScalarSampleWriteRepository
@@ -87,7 +91,9 @@ fun coreModule(
                 // Never emit bearer tokens to logs. The Ktor logger writes headers as
                 // free-text lines the logback JSON-field masker can't see, so mask the value here —
                 // this also holds if the level is later raised to HEADERS/ALL for debugging.
-                sanitizeHeader { header -> header.equals(HttpHeaders.Authorization, ignoreCase = true) }
+                sanitizeHeader { header ->
+                    header.equals(HttpHeaders.Authorization, ignoreCase = true) || header.equals("api-key", ignoreCase = true)
+                }
             }
         }
     }
@@ -114,6 +120,7 @@ fun ingestionModule() =
         // Metric write repositories
         singleOf(::ActivitySummaryWriteRepository)
         singleOf(::DailyMetricWriteRepository)
+        singleOf(::RecordDetailsRepository)
         singleOf(::CardiovascularWriteRepository)
         singleOf(::ScalarSampleWriteRepository)
         singleOf(::SleepWriteRepository)
@@ -155,6 +162,7 @@ fun metricsReadModule() =
         // Query services
         singleOf(::ActivityQueryService)
         singleOf(::DailyMetricQueryService)
+        singleOf(::RecordDetailsQueryService)
         singleOf(::CardiovascularQueryService)
         singleOf(::ScalarMetricQueryService)
         singleOf(::SleepQueryService)
@@ -191,6 +199,8 @@ fun providersModule(config: AppConfig) =
             )
         }
         single { KtorWithingsClient(get(), config.withings) }
+        single { GoogleHealthDataClient(get<GeneratedGoogleHealthClient>(), get(), config.googleHealth.apiBaseUrl) }
+        single { HevyClient(get(), config.hevyApiKey, config.hevyApiBaseUrl) }
 
         // Provider sync pipeline. One store and one pipeline serve every provider; the store picks
         // the token cipher per provider code from the configured encryption keys.
@@ -208,12 +218,13 @@ fun providersModule(config: AppConfig) =
         single { ProviderSyncPipeline(store = get()) }
 
         // Providers
+        singleOf(::HevyProvider)
         single {
             GoogleHealthProvider(
                 config = config.googleHealth,
                 repository = get(),
-                client = get<GeneratedGoogleHealthClient>(),
-                normalizer = GoogleHealthNormalizer(),
+                client = get<GoogleHealthDataClient>(),
+                normalizer = GoogleHealthNormalizer(get()),
                 syncPipeline = get(),
             )
         }
@@ -230,6 +241,7 @@ fun providersModule(config: AppConfig) =
             HealthProviderRegistry(
                 listOf(
                     get<GoogleHealthProvider>(),
+                    get<HevyProvider>(),
                     get<WithingsProvider>(),
                 ),
             )
