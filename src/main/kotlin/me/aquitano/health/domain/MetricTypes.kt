@@ -7,6 +7,8 @@ object RecordTypes {
     const val SLEEP_SUMMARY = "sleep_summary"
     const val BLOOD_PRESSURE = "blood_pressure"
     const val DAILY_METRIC = "daily_metric"
+    const val WORKOUT = "workout"
+    const val DATA_POINT = "data_point"
 
     /** Every point-in-time scalar metric; the metric type comes from the scalar registry. */
     const val SCALAR = "scalar"
@@ -18,6 +20,7 @@ object SleepStages {
 }
 
 object BodyMetricTypes {
+    const val HEIGHT = "height"
     const val WEIGHT = "weight"
     const val BODY_FAT = "body_fat"
     const val MUSCLE = "muscle"

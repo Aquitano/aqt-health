@@ -5,6 +5,8 @@ import me.aquitano.health.application.metric.common.QueryParams
 import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.common.singleSource
 import me.aquitano.health.application.metric.common.toResponse
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
+import me.aquitano.health.application.metric.details.toWorkout
 import me.aquitano.health.application.metric.scalar.ScalarSampleReadRepository
 import me.aquitano.health.application.metric.scalar.toScalarResponse
 import me.aquitano.health.application.metric.sleep.repository.SleepRepository
@@ -42,6 +44,7 @@ class HealthDayQueryService(
     private val canonicalStepRepository: CanonicalStepDerivationRepository,
     private val scalarRepository: ScalarSampleReadRepository,
     private val sleepRepository: SleepRepository,
+    private val detailsRepository: RecordDetailsRepository,
 ) {
     suspend fun getHealthDay(
         params: QueryParams,
@@ -80,6 +83,7 @@ class HealthDayQueryService(
                     HealthDayModuleName.HeartRate -> response.copy(heartRate = heartRate(context))
                     HealthDayModuleName.Weight -> response.copy(weight = weight(context))
                     HealthDayModuleName.Sleep -> response.copy(sleep = sleep(context))
+                    HealthDayModuleName.Workouts -> response.copy(workouts = detailsRepository.workouts(context.filters()).map { it.toWorkout() })
                 }
             }
         }

@@ -13,6 +13,8 @@ data class AppConfig(
     val withings: ProviderOAuthConfig,
     val ingestion: IngestionConfig,
     val idleExit: IdleExitConfig?,
+    val hevyApiKey: String = "",
+    val hevyApiBaseUrl: String = "",
 )
 
 enum class RuntimeEnvironment {
@@ -108,6 +110,8 @@ fun ApplicationConfig.toAppConfig(): AppConfig =
             ),
         googleHealth = providerOAuthConfig("aqtHealth.googleHealth"),
         withings = providerOAuthConfig("aqtHealth.withings"),
+        hevyApiKey = optional("aqtHealth.hevy.apiKey").trim(),
+        hevyApiBaseUrl = optional("aqtHealth.hevy.apiBaseUrl").trimEnd('/'),
         ingestion =
             IngestionConfig(
                 maxBodyBytes = optional("aqtHealth.ingestion.maxBodyBytes", "33554432").toLong(),
@@ -160,6 +164,10 @@ fun AppConfig.validateForStartup() {
 
                 validateProviderOAuth("aqtHealth.googleHealth", googleHealth)
                 validateProviderOAuth("aqtHealth.withings", withings)
+                if (hevyApiKey.isNotBlank()) {
+                    requireValue("aqtHealth.hevy.apiKey", hevyApiKey)
+                    requireHttpsUrl("aqtHealth.hevy.apiBaseUrl", hevyApiBaseUrl)
+                }
             } else {
                 // Outside production, only fail fast for a provider the operator has started wiring up
                 // (any client credential set). Require its token-encryption key so OAuth/sync fails at

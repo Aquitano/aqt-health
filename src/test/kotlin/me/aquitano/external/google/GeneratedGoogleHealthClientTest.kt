@@ -11,13 +11,20 @@ import com.google.devicesandservices.health.v4.ReconcileDataPointsRequest
 import com.google.devicesandservices.health.v4.ReconcileDataPointsResponse
 import com.google.devicesandservices.health.v4.ReconciledDataPoint
 import com.google.protobuf.util.JsonFormat
+import io.ktor.client.*
+import io.ktor.client.engine.mock.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
 import me.aquitano.health.api.dto.ActivitySummary
+import me.aquitano.health.api.dto.DataPoint
+import me.aquitano.health.api.dto.Workout
 import me.aquitano.health.application.providersync.RefreshedTokenSet
+import me.aquitano.health.application.providersync.plan
+import me.aquitano.health.domain.ProviderSyncItem
+import me.aquitano.health.domain.ProviderSyncRequest
 import java.net.URI
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
@@ -26,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class GeneratedGoogleHealthClientTest {
@@ -47,6 +55,7 @@ class GeneratedGoogleHealthClientTest {
             val pointsByDataType =
                 mapOf(
                     GoogleHealthDataType.Steps to (stepsPoint() to "steps.interval.start_time"),
+                    GoogleHealthDataType.BasalEnergyBurned to (basalEnergyPoint() to "basal_energy_burned.interval.start_time"),
                     GoogleHealthDataType.Sleep to (sleepPoint() to "sleep.interval.end_time"),
                     GoogleHealthDataType.HeartRate to (heartRatePoint() to "heart_rate.sample_time.physical_time"),
                     GoogleHealthDataType.Weight to (weightPoint() to "weight.sample_time.physical_time"),
@@ -95,6 +104,162 @@ class GeneratedGoogleHealthClientTest {
         }
 
     @Test
+    fun nutritionAndHydrationUseTheExactUtcRangeAcrossCivilDates() =
+        runBlocking {
+            val fixture = Fixture()
+            val adapter = GoogleHealthSyncAdapter(fixture.client, GoogleHealthNormalizer())
+            val types = listOf(GoogleHealthDataType.NutritionLog, GoogleHealthDataType.HydrationLog)
+            val request = ProviderSyncRequest(from = fixture.from.plusSeconds(900), to = fixture.to, dataTypes = types.map { it.code })
+            for (item in adapter.plan(request)) {
+                val type = GoogleHealthDataType.fromCode(item.dataType)
+
+                fun entry(start: String) =
+                    dataPoint(
+                        """{"dataPointName":"$start","${type.field}":{"interval":{"startTime":"$start"}}}""",
+                    )
+                fixture.service.responses +=
+                    ReconcileDataPointsResponse
+                        .newBuilder()
+                        .addDataPoints(entry("2026-04-01T00:14:59Z"))
+                        .addDataPoints(entry("2026-03-31T17:15:00-07:00"))
+                        .addDataPoints(entry("2026-04-02T06:30:00+09:00"))
+                        .addDataPoints(entry("2026-04-02T00:00:00Z"))
+                        .build()
+
+                val logs = adapter.fetch("token", item).records.map { assertIs<DataPoint>(it) }
+                assertEquals(listOf("2026-04-01T00:15:00Z", "2026-04-01T21:30:00Z"), logs.map { it.startAt })
+                val field = "${item.dataType.replace('-', '_')}.interval.civil_start_time"
+                val query = fixture.service.requests.last()
+                assertEquals("""$field >= "2026-03-31" AND $field < "2026-04-03"""", query.filter)
+            }
+        }
+
+    @Test
+    fun exerciseSyncUsesCivilDaysAndKeepsGpsSeparateFromTheWorkout() =
+        runBlocking {
+            val fixture = Fixture()
+            val updated = Instant.parse("2026-04-03T02:10:00.123456Z")
+
+            fun workout(
+                id: Int,
+                start: String,
+            ) = dataPoint(
+                """
+                {"dataPointName":"users/me/dataTypes/exercise/dataPoints/$id","exercise":{
+                  "interval":{"startTime":"$start","endTime":"${Instant.parse(start).plusSeconds(3600)}"},
+                  "exerciseType":"RUNNING","displayName":"Night run","exerciseMetadata":{"hasGps":true},
+                  "updateTime":"$updated"
+                }}
+                """,
+            )
+            val page =
+                ReconcileDataPointsResponse
+                    .newBuilder()
+                    .addDataPoints(workout(1, "2026-04-01T00:14:59Z"))
+                    .addDataPoints(workout(2, "2026-03-31T17:15:00-07:00"))
+                    .addDataPoints(workout(3, "2026-04-02T06:30:00+09:00"))
+                    .addDataPoints(workout(4, "2026-04-01T23:59:30Z"))
+                    .build()
+            repeat(2) { fixture.service.responses += page }
+            val tracks = mutableListOf<String>()
+            val engine =
+                MockEngine { request ->
+                    tracks += request.url.encodedPath
+                    assertEquals("media", request.url.parameters["alt"])
+                    respond("<TrainingCenterDatabase/>")
+                }
+            HttpClient(engine).use { http ->
+                val client = GoogleHealthDataClient(fixture.client, http, "https://health.test")
+                val adapter = GoogleHealthSyncAdapter(client, GoogleHealthNormalizer())
+                val request = ProviderSyncRequest(from = fixture.from.plusSeconds(900), to = fixture.to.minusSeconds(30), dataTypes = listOf("exercise", "exercise-tcx"))
+                val (exercise, tcx) = adapter.plan(request)
+                val workoutBatch = adapter.fetch("token", exercise)
+                val sessions = workoutBatch.records.map { assertIs<Workout>(it) }
+                assertEquals(listOf("2026-04-01T00:15:00Z", "2026-04-01T21:30:00Z"), sessions.map { it.startAt })
+                assertEquals(sessions.associate { it.providerRecordId to updated }, workoutBatch.changesByRecordId)
+                assertEquals("Night run", sessions.first().title)
+                assertEquals(
+                    25,
+                    fixture.service.requests
+                        .single()
+                        .pageSize,
+                )
+                assertEquals(
+                    """exercise.interval.civil_start_time >= "2026-03-31" AND exercise.interval.civil_start_time < "2026-04-03"""",
+                    fixture.service.requests
+                        .single()
+                        .filter,
+                )
+                val routeBatch = adapter.fetch("token", tcx)
+                val routes = routeBatch.records.map { assertIs<DataPoint>(it) }
+                assertEquals(workoutBatch.changesByRecordId, routeBatch.changesByRecordId)
+                assertEquals(sessions.map { it.providerRecordId }, routes.map { it.providerRecordId })
+                assertEquals(sessions.map { it.startAt }, routes.map { it.startAt })
+                assertEquals(listOf(2, 3).map { "/v4/users/me/dataTypes/exercise/dataPoints/$it:exportExerciseTcx" }, tracks)
+            }
+        }
+
+    @Test
+    fun grantedScopesSelectOnlyReadableTypesAndListOnlyAndBetaPagesKeepAllSamples() =
+        runBlocking {
+            val fixture = Fixture()
+            val engine =
+                MockEngine { request ->
+                    assertEquals("Bearer token", request.headers["Authorization"])
+                    val filter = request.url.parameters["filter"]
+                    when (request.url.encodedPath) {
+                        "/v4/users/me/dataTypes/electrocardiogram/dataPoints" -> {
+                            assertEquals("""electrocardiogram.interval.start_time >= "2026-04-01T00:00:00Z"""", filter)
+                            respond(
+                                """
+                                {"dataPoints":[
+                                  {"name":"one","electrocardiogram":{"interval":{"startTime":"2026-04-01T01:00:00Z"},"waveformSamples":[1,2]}},
+                                  {"name":"two","electrocardiogram":{"interval":{"startTime":"2026-04-02T00:00:00Z"}}}
+                                ]}
+                                """,
+                            )
+                        }
+
+                        "/v4beta/users/me/dataTypes/speed/dataPoints:reconcile" -> {
+                            assertEquals("users/me/dataSourceFamilies/all-sources", request.url.parameters["dataSourceFamily"])
+                            assertTrue(filter!!.startsWith("speed.sample_time.physical_time"))
+                            val page = request.url.parameters["pageToken"]
+                            val next = if (page == null) ""","nextPageToken":"next"""" else ""
+                            respond("""{"dataPoints":[{"name":"speed-$page","speed":{"sampleTime":{"physicalTime":"2026-04-01T01:00:00Z"}}}]$next}""")
+                        }
+
+                        "/v4/users/me/pairedDevices" -> {
+                            assertEquals(null, filter)
+                            assertEquals("100", request.url.parameters["pageSize"])
+                            respond("""{"pairedDevices":[{"name":"device"}]}""")
+                        }
+
+                        else -> {
+                            error("Unexpected path")
+                        }
+                    }
+                }
+            HttpClient(engine).use { http ->
+                val adapter = GoogleHealthSyncAdapter(GoogleHealthDataClient(fixture.client, http, "https://health.test"), GoogleHealthNormalizer())
+                val grants = adapter.grantedDataTypes(GoogleHealthDataType.Steps.scope)
+                assertTrue("exercise" in grants && "exercise-tcx" !in grants && "nutrition-log" !in grants)
+                assertEquals(GoogleHealthDataType.codes, adapter.grantedDataTypes(GOOGLE_HEALTH_SCOPES.joinToString(" ")))
+                val item = ProviderSyncItem("electrocardiogram", fixture.from, fixture.to)
+                assertEquals(
+                    "one",
+                    adapter
+                        .fetch("token", item)
+                        .records
+                        .single()
+                        .providerRecordId,
+                )
+                assertEquals(2, adapter.fetch("token", item.copy(dataType = "speed")).records.size)
+                val devices = adapter.fetch("token", item.copy(dataType = "paired-devices"))
+                assertEquals("account:paired-devices", devices.records.single().providerRecordId)
+            }
+        }
+
+    @Test
     fun activityRollUpsBecomeOneSummaryPerDateAndNoneForADayNothingWasWorn() =
         runBlocking {
             val fixture = Fixture()
@@ -110,6 +275,9 @@ class GeneratedGoogleHealthClientTest {
                     """{"civilStartTime": {"date": {"year": 2026, "month": 4, "day": 2}}, "activeMinutes": {}}""",
                 )
             fixture.service.rollUps["heart-rate"] = rollUp("""{"civilStartTime": {"date": {"year": 2026, "month": 4, "day": 1}}, "heartRate": {"beatsPerMinuteAvg": 78.6}}""")
+            fixture.service.rollUps["active-energy-burned"] = rollUp("""{"civilStartTime": {"date": {"year": 2026, "month": 4, "day": 1}}, "activeEnergyBurned": {"kcalSum": 410.5}}""")
+            fixture.service.rollUps["altitude"] = rollUp("""{"civilStartTime": {"date": {"year": 2026, "month": 4, "day": 1}}, "altitude": {"gainMillimetersSum": "4300"}}""")
+            fixture.service.rollUps["calories-in-heart-rate-zone"] = rollUp()
 
             val result = fixture.client.fetchDataPoints("access-token", GoogleHealthDataType.Activity, fixture.from, fixture.to, 1000)
 
@@ -119,6 +287,8 @@ class GeneratedGoogleHealthClientTest {
                         providerRecordId = "activity:2026-04-01",
                         date = "2026-04-01",
                         distanceMeters = 4589.2,
+                        activeEnergyKcal = 410.5,
+                        elevationMeters = 4.3,
                         totalEnergyKcal = 2695.5,
                         softMinutes = 171,
                         moderateMinutes = 0,
@@ -403,6 +573,14 @@ class GeneratedGoogleHealthClientTest {
           }
         }
         """,
+        )
+
+    private fun basalEnergyPoint(): ReconciledDataPoint =
+        dataPoint(
+            """
+            {"dataPointName":"basal-1","basalEnergyBurned":{
+              "interval":{"startTime":"2026-04-01T08:00:00Z","endTime":"2026-04-01T09:00:00Z"},"kcal":65.5}}
+            """,
         )
 
     private fun sleepPoint(): ReconciledDataPoint =

@@ -9,10 +9,10 @@ import me.aquitano.health.api.dto.ProviderStatusResponse
 import me.aquitano.health.api.dto.ProviderTokenStatus
 import me.aquitano.health.domain.HealthProvider
 import me.aquitano.health.domain.NotFoundException
+import me.aquitano.health.domain.OAuthHealthProvider
 import me.aquitano.health.domain.ProviderAccountStatus
 import me.aquitano.health.infrastructure.repositories.ProviderOAuthAccount
 import me.aquitano.health.infrastructure.repositories.ProviderOAuthRepository
-import me.aquitano.health.shared.normalizeProviderCode
 import java.time.Instant
 
 class ProviderStatusService(
@@ -43,13 +43,9 @@ class ProviderStatusService(
         val provider =
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
-        val configured = provider.isConfigured()
         return ProviderAccountListResponse(
             provider = provider.descriptor.providerCode,
-            accounts =
-                providerOAuthRepository
-                    .accountsByProvider(normalizeProviderCode(providerCode))
-                    .map { it.toStatusDto(now, configured) },
+            accounts = provider.accountStatuses(now),
         )
     }
 
@@ -61,25 +57,41 @@ class ProviderStatusService(
         val provider =
             providerRegistry.getProvider(providerCode)
                 ?: throw NotFoundException("Provider '$providerCode' not found")
-        val normalizedCode = normalizeProviderCode(providerCode)
-        val account =
-            providerOAuthRepository.accountByProviderInstanceForStatus(
-                providerCode = normalizedCode,
-                providerInstanceId = providerInstanceId,
-            ) ?: throw NotFoundException("Provider account '$providerInstanceId' not found")
-        return account.toStatusDto(now, configured = provider.isConfigured())
+        if (provider is OAuthHealthProvider) {
+            return providerOAuthRepository
+                .accountByProviderInstanceForStatus(provider.providerCode, providerInstanceId)
+                ?.toStatusDto(now, provider)
+                ?: throw NotFoundException("Provider account '$providerInstanceId' not found")
+        }
+        return provider.accountStatuses(now).singleOrNull { it.providerInstanceId == providerInstanceId }
+            ?: throw NotFoundException("Provider account '$providerInstanceId' not found")
+    }
+
+    private suspend fun HealthProvider.accountStatuses(now: Instant): List<ProviderAccountStatusResponse> {
+        if (this is OAuthHealthProvider) {
+            return providerOAuthRepository.accountsByProvider(providerCode).map { it.toStatusDto(now, this) }
+        }
+        if (!isConfigured()) return emptyList()
+        return listOf(
+            ProviderAccountStatusResponse(
+                providerInstanceId = defaultProviderInstanceId,
+                status = ProviderAccountLifecycleStatus.Connected,
+                tokenStatus = ProviderTokenStatus.Unknown,
+                lastSyncAt = providerOAuthRepository.latestFinishedSyncAt(providerCode, defaultProviderInstanceId)?.toString(),
+                availableDataTypes = descriptor.supportedDataTypes,
+            ),
+        )
     }
 
     private suspend fun HealthProvider.toStatusDto(now: Instant): ProviderStatusResponse {
         val configured = isConfigured()
-        val accounts = providerOAuthRepository.accountsByProvider(providerCode)
-        val accountStatuses = accounts.map { it.toStatusDto(now, configured) }
+        val accountStatuses = accountStatuses(now)
         val connected =
             configured &&
                 accountStatuses.any {
                     it.status == ProviderAccountLifecycleStatus.Connected
                 }
-        val canSync = configured && accounts.any { it.isConnectedForSync() }
+        val canSync = connected && accountStatuses.any { it.availableDataTypes.isNotEmpty() }
         val needsReauth =
             accountStatuses.any {
                 it.status == ProviderAccountLifecycleStatus.NeedsReauth
@@ -88,7 +100,7 @@ class ProviderStatusService(
         val nextAction =
             when {
                 !configured -> ProviderNextAction.Configure
-                !canSync && needsReauth -> ProviderNextAction.Reconnect
+                !canSync && (needsReauth || connected) -> ProviderNextAction.Reconnect
                 !connected -> ProviderNextAction.Connect
                 else -> ProviderNextAction.Sync
             }
@@ -107,11 +119,12 @@ class ProviderStatusService(
 
     private suspend fun ProviderOAuthAccount.toStatusDto(
         now: Instant,
-        configured: Boolean,
+        provider: OAuthHealthProvider,
     ): ProviderAccountStatusResponse =
         ProviderAccountStatusResponse(
             providerInstanceId = providerInstanceId,
-            status = lifecycleStatus(configured),
+            status = lifecycleStatus(provider.isConfigured()),
+            availableDataTypes = if (isConnectedForSync()) provider.grantedDataTypes(scope) else emptyList(),
             connectedAt = (connectedAt ?: createdAt).toString(),
             disconnectedAt = disconnectedAt?.toString(),
             lastSyncAt =

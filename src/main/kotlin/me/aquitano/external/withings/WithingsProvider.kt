@@ -20,7 +20,7 @@ class WithingsProvider(
     private val client: WithingsClient,
     normalizer: WithingsNormalizer,
     private val syncPipeline: ProviderSyncPipeline,
-) : HealthProvider {
+) : OAuthHealthProvider {
     private val syncAdapter = WithingsSyncAdapter(client, normalizer)
     override val providerCode: String = WITHINGS_PROVIDER_CODE
 

@@ -20,7 +20,7 @@ class GoogleHealthProvider(
     private val client: GoogleHealthClient,
     normalizer: GoogleHealthNormalizer,
     private val syncPipeline: ProviderSyncPipeline,
-) : HealthProvider {
+) : OAuthHealthProvider {
     private val syncAdapter = GoogleHealthSyncAdapter(client, normalizer)
     override val providerCode: String = GOOGLE_HEALTH_PROVIDER_CODE
     override val descriptor: HealthProviderDescriptor =
@@ -35,6 +35,8 @@ class GoogleHealthProvider(
     override val defaultProviderInstanceId: String = "google-health-me"
 
     override fun isConfigured(): Boolean = configurationIssues().isEmpty()
+
+    override fun grantedDataTypes(scope: String): List<String> = syncAdapter.grantedDataTypes(scope)
 
     override fun getAuthUrl(state: String): String {
         requireConfigured()

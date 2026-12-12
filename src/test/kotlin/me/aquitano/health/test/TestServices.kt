@@ -7,6 +7,7 @@ import me.aquitano.health.application.metric.activity.repository.ActivitySummary
 import me.aquitano.health.application.metric.cardiovascular.repository.CardiovascularWriteRepository
 import me.aquitano.health.application.metric.common.MetricWriteService
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
 import me.aquitano.health.application.metric.scalar.ScalarSampleWriteRepository
 import me.aquitano.health.application.metric.sleep.repository.SleepWriteRepository
 import me.aquitano.health.application.metric.steps.repository.StepWriteRepository
@@ -24,6 +25,7 @@ fun metricWriteService(): MetricWriteService =
         cardiovascularWriteRepository = CardiovascularWriteRepository(),
         scalarSampleWriteRepository = ScalarSampleWriteRepository(),
         dailyMetricWriteRepository = DailyMetricWriteRepository(),
+        detailsRepository = RecordDetailsRepository(),
     )
 
 fun ingestionService(

@@ -1,6 +1,7 @@
 package me.aquitano.health.domain
 
 object DailyMetricTypes {
+    const val DAILY_VO2_MAX = "daily_vo2_max"
     const val RESTING_HEART_RATE = "resting_heart_rate"
     const val NON_REM_HEART_RATE = "non_rem_heart_rate"
     const val NIGHTLY_HRV_RMSSD = "nightly_hrv_rmssd"
@@ -22,6 +23,7 @@ data class DailyMetricDescriptor(
 object DailyMetricRegistry {
     val descriptors: List<DailyMetricDescriptor> =
         listOf(
+            DailyMetricDescriptor(DailyMetricTypes.DAILY_VO2_MAX, "mL/kg/min", ScalarValueRange(0.0, null)),
             DailyMetricDescriptor(DailyMetricTypes.RESTING_HEART_RATE, "bpm", ScalarValueRange(25.0, 250.0)),
             DailyMetricDescriptor(DailyMetricTypes.NON_REM_HEART_RATE, "bpm", ScalarValueRange(25.0, 250.0)),
             DailyMetricDescriptor(DailyMetricTypes.NIGHTLY_HRV_RMSSD, "ms", ScalarValueRange(0.0, 500.0, minInclusive = false)),

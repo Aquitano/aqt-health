@@ -2,6 +2,7 @@ package me.aquitano.health.infrastructure.database.tables
 
 import me.aquitano.health.domain.BatchStatus
 import me.aquitano.health.infrastructure.database.jsonb
+import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.dao.id.IntIdTable
 import org.jetbrains.exposed.v1.javatime.date
 import org.jetbrains.exposed.v1.javatime.timestampWithTimeZone
@@ -22,11 +23,21 @@ object IngestionBatchesTable : IntIdTable("ingestion_batches") {
     val updatedAt = timestampWithTimeZone("updated_at")
 }
 
+object IngestionBatchAliasesTable : Table("ingestion_batch_aliases") {
+    val sourceInstanceId = integer("source_instance_id").references(SourceInstancesTable.id)
+    val batchExternalId = text("batch_external_id")
+    val batchId = integer("batch_id").references(IngestionBatchesTable.id)
+    override val primaryKey = PrimaryKey(sourceInstanceId, batchExternalId)
+}
+
 object IngestionRecordsTable : IntIdTable("ingestion_records") {
     val batchId = integer("batch_id").references(IngestionBatchesTable.id)
     val recordType = text("record_type")
     val providerRecordId = text("provider_record_id").nullable()
     val normalizedRecordJson = jsonb("normalized_record_json")
+    val snapshotGroup = text("snapshot_group").nullable()
+    val snapshotGroupComplete = bool("snapshot_group_complete").nullable()
+    val providerChangedAt = timestampWithTimeZone("provider_changed_at").nullable()
     val googleStepAllocationPriority = integer("google_step_allocation_priority_record_id").nullable()
     val recordStartAt = timestampWithTimeZone("record_start_at").nullable()
     val recordEndAt = timestampWithTimeZone("record_end_at").nullable()

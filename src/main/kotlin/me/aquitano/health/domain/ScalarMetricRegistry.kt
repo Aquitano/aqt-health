@@ -18,6 +18,11 @@ object MetricFamilies {
 }
 
 object ScalarMetricTypes {
+    const val BLOOD_GLUCOSE = "blood_glucose"
+    const val CORE_BODY_TEMPERATURE = "core_body_temperature"
+    const val OXYGEN_SATURATION = "oxygen_saturation"
+    const val VO2_MAX = "vo2_max"
+    const val RUN_VO2_MAX = "run_vo2_max"
     const val HEART_RATE = "heart_rate"
     const val RESPIRATORY_RATE = "respiratory_rate"
     const val HRV_RMSSD = "hrv_rmssd"
@@ -98,6 +103,10 @@ object ScalarMetricRegistry {
                     valueRange = range,
                 ),
             )
+            body(BodyMetricTypes.HEIGHT, "cm", ScalarValueRange(0.0, null, minInclusive = false))
+            body(ScalarMetricTypes.BLOOD_GLUCOSE, "mg/dL", ScalarValueRange(0.0, null))
+            body(ScalarMetricTypes.CORE_BODY_TEMPERATURE, "celsius", ScalarValueRange(0.0, null))
+            body(ScalarMetricTypes.OXYGEN_SATURATION, "percent", ScalarValueRange(0.0, 100.0))
             body(BodyMetricTypes.WEIGHT, "kg", ScalarValueRange(0.0, null, minInclusive = false))
             body(BodyMetricTypes.BODY_FAT, "percent", ScalarValueRange(0.0, 100.0))
             body(BodyMetricTypes.MUSCLE, "kg", ScalarValueRange(0.0, null, minInclusive = false))
@@ -157,6 +166,8 @@ object ScalarMetricRegistry {
             cardiovascular(CardiovascularMetricTypes.PULSE_WAVE_VELOCITY, "m/s")
             cardiovascular(CardiovascularMetricTypes.VASCULAR_AGE, "years")
             cardiovascular(CardiovascularMetricTypes.STANDING_HEART_RATE, "bpm")
+            cardiovascular(ScalarMetricTypes.VO2_MAX, "mL/kg/min")
+            cardiovascular(ScalarMetricTypes.RUN_VO2_MAX, "mL/kg/min")
         }
 
     private val byType: Map<String, ScalarMetricDescriptor> =

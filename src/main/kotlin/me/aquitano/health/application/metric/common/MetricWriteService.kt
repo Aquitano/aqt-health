@@ -4,6 +4,7 @@ import me.aquitano.health.application.metric.activity.repository.ActivitySummary
 import me.aquitano.health.application.metric.cardiovascular.repository.CardiovascularWriteRepository
 import me.aquitano.health.application.metric.common.repository.ProviderRecordCorrections
 import me.aquitano.health.application.metric.daily.repository.DailyMetricWriteRepository
+import me.aquitano.health.application.metric.details.RecordDetailsRepository
 import me.aquitano.health.application.metric.scalar.CanonicalScalarFlags
 import me.aquitano.health.application.metric.scalar.ScalarSampleTouch
 import me.aquitano.health.application.metric.scalar.ScalarSampleWrite
@@ -15,8 +16,11 @@ import me.aquitano.health.application.stepRebuildDates
 import me.aquitano.health.domain.ActivitySummaryRecord
 import me.aquitano.health.domain.BloodPressureRecord
 import me.aquitano.health.domain.DailyMetricRecord
+import me.aquitano.health.domain.DetailedRecord
 import me.aquitano.health.domain.HealthRecord
 import me.aquitano.health.domain.MetricCreatedCounts
+import me.aquitano.health.domain.RecordDeletion
+import me.aquitano.health.domain.RecordTypes
 import me.aquitano.health.domain.ScalarSampleRecord
 import me.aquitano.health.domain.SleepSessionRecord
 import me.aquitano.health.domain.SleepSummaryRecord
@@ -37,6 +41,7 @@ class MetricWriteService(
     private val cardiovascularWriteRepository: CardiovascularWriteRepository,
     private val scalarSampleWriteRepository: ScalarSampleWriteRepository,
     private val dailyMetricWriteRepository: DailyMetricWriteRepository,
+    private val detailsRepository: RecordDetailsRepository,
 ) {
     private val corrections = ProviderRecordCorrections()
 
@@ -61,11 +66,22 @@ class MetricWriteService(
             prepared.replacedSpans.flatMapTo(linkedSetOf()) { stepRebuildDates(it.recordType, it.startAt, it.endAt) }
         val scalarWrites = mutableListOf<ScalarSampleWrite>()
         val stepWrites = mutableListOf<StepSampleWrite>()
+        val details = mutableListOf<Pair<Int, DetailedRecord>>()
         val googleStepDecisions = prepared.googleStepDecisions.toMutableMap()
 
         prepared.writes.forEach { (ingestionRecordId, record) ->
             val inserted =
                 when (record) {
+                    is RecordDeletion -> {
+                        return@forEach
+                    }
+
+                    is DetailedRecord -> {
+                        details += ingestionRecordId to record
+                        record.samples.mapTo(scalarWrites) { ScalarSampleWrite(ingestionRecordId, it) }
+                        return@forEach
+                    }
+
                     is ScalarSampleRecord -> {
                         scalarWrites += ScalarSampleWrite(ingestionRecordId, record)
                         return@forEach
@@ -116,6 +132,17 @@ class MetricWriteService(
             created += inserted
         }
 
+        if (details.isNotEmpty()) {
+            detailsRepository.insert(sourceInstanceId, details)
+            created +=
+                MetricCreatedCounts(
+                    details
+                        .groupingBy { (_, record) ->
+                            if (record.recordType == RecordTypes.WORKOUT) StructuralMetricKinds.WORKOUTS else StructuralMetricKinds.DATA_POINTS
+                        }.eachCount(),
+                )
+        }
+
         if (stepWrites.isNotEmpty()) {
             val insertedIds =
                 stepWriteRepository.insertStepSamples(provider, sourceInstanceId, stepWrites, now, prepared.acceptedGoogleStepIds)
@@ -133,8 +160,10 @@ class MetricWriteService(
         }
 
         val touchedScalars = prepared.replacedScalars.toMutableList()
-        if (scalarWrites.isNotEmpty()) {
-            val inserted = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, scalarWrites, now)
+
+        fun writeSamples(samples: List<ScalarSampleWrite>): Int {
+            if (samples.isEmpty()) return 0
+            val inserted = scalarSampleWriteRepository.insertScalarSamples(sourceInstanceId, samples, now)
             inserted.mapTo(touchedScalars) { ScalarSampleTouch(it.record.value.metricType, it.record.measuredAt) }
             // inserted is the repository's in-memory dedup decision and is authoritative for
             // these counts: created = rows that passed dedup, duplicateSkipped = the rest. The
@@ -142,8 +171,10 @@ class MetricWriteService(
             // pre-check; that rare case is counted as created here because a multi-row statement
             // can't distinguish inserted from conflict-ignored rows without an extra round trip.
             created += MetricCreatedCounts(inserted.groupingBy { it.record.value.metricType }.eachCount())
-            duplicateSkipped += scalarWrites.size - inserted.size
+            return inserted.size
         }
+        duplicateSkipped += scalarWrites.size - writeSamples(scalarWrites)
+        writeSamples(prepared.retainedSamples)
         if (refreshCanonical) CanonicalScalarFlags.refreshAround(touchedScalars)
 
         corrections.recordGoogleStepDecisions(googleStepDecisions, prepared.googleStepPriorities)

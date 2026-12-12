@@ -52,6 +52,8 @@ private val replayableRecordTypes =
         RecordTypes.BLOOD_PRESSURE,
         RecordTypes.SCALAR,
         RecordTypes.DAILY_METRIC,
+        RecordTypes.WORKOUT,
+        RecordTypes.DATA_POINT,
     )
 
 /**

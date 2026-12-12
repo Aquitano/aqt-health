@@ -127,8 +127,8 @@ class KtorGoogleHealthOAuthClient(
             body.stringOrNull("refresh_token") ?: existingRefreshToken
         val tokenType = body.stringOrNull("token_type") ?: "Bearer"
         val expiresIn = body["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
-        val scope =
-            body.stringOrNull("scope") ?: GOOGLE_HEALTH_SCOPES.joinToString(" ")
+        // An omitted scope on refresh retains the original grant, including partial consent.
+        val scope = body.stringOrNull("scope") ?: GOOGLE_HEALTH_SCOPES.joinToString(" ").takeIf { existingRefreshToken == null }
         return RefreshedTokenSet(
             accessToken = accessToken,
             refreshToken = refreshToken,

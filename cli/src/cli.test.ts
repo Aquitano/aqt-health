@@ -1,12 +1,19 @@
+import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
+import { zipSync } from "fflate";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { run } from "./cli";
+import { healthConnectBatches } from "./health-connect";
 
 const API_KEY = "test-key";
 const seen: URL[] = [];
+const uploads: unknown[] = [];
 
 const server = Bun.serve({
   port: 0,
-  fetch(request) {
+  async fetch(request) {
     const url = new URL(request.url);
     seen.push(url);
     if (request.headers.get("authorization") !== `Bearer ${API_KEY}`) {
@@ -14,6 +21,21 @@ const server = Bun.serve({
     }
     const cursor = url.searchParams.get("cursor");
     switch (url.pathname) {
+      case "/api/v2/workouts":
+      case "/api/v2/workouts/exercises":
+      case "/api/v2/data-points":
+      case "/api/v2/data-points/catalog":
+        return Response.json({ items: [], meta: { count: 0 } });
+      case "/api/v2/providers/hevy/accounts":
+        return Response.json({ accounts: [] });
+      case "/api/v2/providers/google-health/oauth/start":
+        return Response.json({ authorizationUrl: "https://accounts.example.test" });
+      case "/api/v2/providers/hevy/sync-jobs":
+      case "/api/v2/providers/hevy/accounts/hevy-me/scheduled-sync":
+        return Response.json({ method: request.method, payload: request.body && await request.json(), key: request.headers.get("idempotency-key") });
+      case "/api/v2/ingestion/batches":
+        uploads.push(await request.json());
+        return Response.json({ duplicateBatch: false, ingestionRecordsStored: 1 });
       case "/api/v2/steps/daily":
         return cursor === null
           ? Response.json({ items: [{ steps: 1 }, { steps: 2 }], meta: { count: 2, nextCursor: "page-2" } })
@@ -100,6 +122,90 @@ async function cliAt(baseUrl: string, ...argv: string[]) {
   return { exitCode, json: parse(stdout), error: parse(stderr) };
 }
 const cli = (...argv: string[]) => cliAt(server.url.href, ...argv);
+
+test("shortcuts attach sources and keep latest compatible with the server", async () => {
+  expect((await cli("workouts", "exercise=Bench press", "latest=true")).exitCode).toBe(0);
+  expect(seen.at(-1)?.search).toBe("?exercise=Bench+press&latest=true&includeSource=true");
+  expect((await cli("data-points", "speed", "latest=TRUE")).exitCode).toBe(0);
+  expect(seen.at(-1)?.searchParams.has("limit")).toBe(false);
+  expect(seen.at(-1)?.searchParams.has("order")).toBe(false);
+  await cli("workouts", "latest=FALSE", "latest=TRUE");
+  expect(seen.at(-1)?.search).toBe("?latest=FALSE&latest=TRUE&includeSource=true&order=desc&limit=10");
+  await cli("day", "2026-03-29", "timezone=Europe/Berlin");
+  expect(seen.at(-1)?.searchParams.get("date")).toBe("2026-03-29");
+  await cli("data-points");
+  expect(seen.at(-1)?.pathname).toBe("/api/v2/data-points/catalog");
+  await cli("lifts", "bench press");
+  expect(seen.at(-1)?.searchParams.get("exercise")).toBe("bench press");
+});
+
+test("sync submits a typed idempotent job and schedule only writes with parameters", async () => {
+  expect((await cli("connect", "google-health")).json).toEqual({ authorizationUrl: "https://accounts.example.test" });
+  expect((await cli("connect", "hevy")).exitCode).toBe(2);
+  const { json } = await cli("sync", "hevy", "dataTypes=workouts", "pageSize=8");
+  expect(json).toMatchObject({ method: "POST", payload: { dataTypes: ["workouts"], pageSize: 8 }, key: expect.any(String) });
+  expect((await cli("schedule", "hevy")).json).toMatchObject({ method: "GET" });
+  expect((await cli("schedule", "hevy", "enabled=false")).json).toMatchObject({ method: "PUT", payload: { enabled: false } });
+  expect((await cli("schedule", "hevy", "enabled=true", "cadenceMinutes=60")).json)
+    .toMatchObject({ method: "PUT", payload: { enabled: true, cadenceMinutes: 60 } });
+  expect((await cli("sync", "hevy/../other")).exitCode).toBe(2);
+  expect((await cli("schedule", "hevy", "enabled=1")).exitCode).toBe(2);
+});
+
+test("Health Connect keeps record IDs stable across imports and gives each upload a new retry key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aqt-health-test-"));
+  try {
+    const file = join(dir, "health_connect_export.db");
+    const db = new Database(file, { create: true });
+    db.exec(`
+      CREATE TABLE application_info_table (row_id INTEGER PRIMARY KEY, package_name TEXT);
+      INSERT INTO application_info_table VALUES (1, 'example.app');
+      CREATE TABLE exercise_session_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, app_info_id INTEGER,
+        start_time INTEGER, end_time INTEGER, title TEXT, exercise_type INTEGER);
+      INSERT INTO exercise_session_record_table VALUES (5, X'0afe', 1, 1000, 90000, 'Legs', 81);
+      CREATE TABLE exercise_segments_table (parent_key INTEGER REFERENCES exercise_session_record_table(row_id),
+        segment_type INTEGER, repetitions_count INTEGER);
+      INSERT INTO exercise_segments_table VALUES (5, 55, 10);
+      CREATE TABLE steps_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, start_time INTEGER, end_time INTEGER, count INTEGER);
+      INSERT INTO steps_record_table VALUES (1, X'aabb', 1000, 90000, 0);
+      CREATE TABLE weight_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, time INTEGER, weight REAL);
+      INSERT INTO weight_record_table VALUES (1, X'1234', 1000, 74500);
+    `);
+    db.close();
+    const zip = join(dir, "backup.zip");
+    await Bun.write(zip, zipSync({ "health_connect_export.db": await Bun.file(file).bytes() }));
+    const before = seen.length;
+    await expect(healthConnectBatches(zip, 1024).next()).rejects.toThrow("exceeds the ZIP import limit");
+    expect((await cli("import-health-connect", zip)).json).toEqual({ preview: true, counts: { "exercise-session": 1, steps: 1, weight: 1 } });
+    expect(seen.length).toBe(before);
+    for (const backup of [zip, file]) {
+      const result = await cli("import-health-connect", backup, "--apply");
+      expect(result.json).toMatchObject({ batches: 3, stored: 3 });
+    }
+    expect(uploads[0]).toMatchObject({
+      provider: "health_connect",
+      records: [{
+        type: "workout", providerRecordId: "exercise-session:0afe",
+        details: { package_name: "example.app" },
+        exercises: [{ title: "Squat", sets: [{ reps: 10 }] }],
+      }],
+    });
+    expect(uploads[1]).toMatchObject({ records: [
+      { type: "data_point", dataType: "steps", data: { count: 0 } },
+      { type: "step_interval_deletion", providerRecordId: "steps:aabb:metric" },
+    ] });
+    expect(uploads[2]).toMatchObject({ records: [
+      { type: "data_point", dataType: "weight", data: { weight: 74500 } },
+      { type: "scalar", metricType: "weight", value: 74.5 },
+    ] });
+    const [first, , , repeated] = uploads as { batchExternalId: string; records: unknown[] }[];
+    expect(repeated?.records).toEqual(first?.records);
+    expect(repeated?.batchExternalId).toBeString();
+    expect(repeated?.batchExternalId).not.toBe(first?.batchExternalId);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("get", () => {
   test("sends name=value pairs as query parameters", async () => {

@@ -13,6 +13,7 @@ import me.aquitano.health.infrastructure.logging.*
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -37,13 +38,36 @@ class ProviderSyncPipeline(
         providerInstanceId: String,
     ): Mutex = accountTokenLocks.computeIfAbsent("$providerCode:$providerInstanceId") { Mutex() }
 
+    private class WindowLock {
+        val mutex = Mutex()
+        var users = 0
+    }
+
+    private val windowLocks = mutableMapOf<String, WindowLock>()
+
+    private suspend fun withWindowLock(
+        windowKey: String,
+        action: suspend () -> Unit,
+    ) {
+        // Count waiters too, so a backfill can release old days without splitting a queue across two mutexes.
+        val lock = synchronized(windowLocks) { windowLocks.getOrPut(windowKey, ::WindowLock).apply { users++ } }
+        try {
+            lock.mutex.withLock { action() }
+        } finally {
+            synchronized(windowLocks) {
+                lock.users--
+                if (lock.users == 0) windowLocks.remove(windowKey)
+            }
+        }
+    }
+
     suspend fun sync(
         adapter: ProviderSyncAdapter,
         request: ProviderSyncRequest,
         now: Instant,
         progress: ProviderSyncProgressSink = ProviderSyncProgressSink.None,
     ): ProviderSyncSummary {
-        val items = adapter.plan(request)
+        adapter.validateDataTypes(request)
         val account =
             store.selectForSync(
                 adapter.providerCode,
@@ -53,12 +77,47 @@ class ProviderSyncPipeline(
                 store.findAnyForStatusHint(adapter.providerCode, request.providerInstanceId),
             )
 
+        val items = adapter.plan(request, adapter.grantedDataTypes(account.scope))
         var token = freshAccessToken(adapter, account, clock.instant())
-        val sourceInstanceId = store.sourceInstanceId(adapter.providerCode, account.providerInstanceId, now)
+        var lastRequestAt: Long? = null
+
+        suspend fun fetch(item: ProviderSyncItem): ProviderFetchedBatch {
+            val result = throttledFetch(adapter, lastRequestAt, token.accessToken, item)
+            lastRequestAt = result.completedAtNanos
+            return result.batch
+        }
+        return sync(adapter, request, account.providerInstanceId, items, now, progress) { item ->
+            try {
+                fetch(item)
+            } catch (exception: Exception) {
+                if (exception is CancellationException || !adapter.isUnauthorized(exception)) throw exception
+                token =
+                    obtainAccessToken(
+                        adapter = adapter,
+                        providerInstanceId = account.providerInstanceId,
+                        now = clock.instant(),
+                        forceRefresh = true,
+                        usedRefreshToken = token.refreshToken,
+                    )
+                fetch(item)
+            }
+        }
+    }
+
+    internal suspend fun sync(
+        adapter: ProviderDataSource,
+        request: ProviderSyncRequest,
+        providerInstanceId: String,
+        items: List<ProviderSyncItem>,
+        now: Instant,
+        progress: ProviderSyncProgressSink,
+        fetch: suspend (ProviderSyncItem) -> ProviderFetchedBatch,
+    ): ProviderSyncSummary {
+        val sourceInstanceId = store.sourceInstanceId(adapter.providerCode, providerInstanceId, now)
         val runId =
             store.startRun(
                 providerCode = adapter.providerCode,
-                providerInstanceId = account.providerInstanceId,
+                providerInstanceId = providerInstanceId,
                 requestedFrom = request.from,
                 requestedTo = request.to,
                 startedAt = now,
@@ -67,35 +126,29 @@ class ProviderSyncPipeline(
             "provider_sync_started",
             mapOf(
                 "provider" to adapter.providerCode,
-                "providerInstanceId" to account.providerInstanceId,
+                "providerInstanceId" to providerInstanceId,
                 "from" to request.from,
                 "to" to request.to,
                 "dataTypes" to items.map { it.dataType }.distinct(),
             ),
         )
-        progress.started(items.size, account.providerInstanceId)
+        progress.started(items.size, providerInstanceId)
 
         val batches = mutableListOf<ProviderSyncBatch>()
         val errors = mutableListOf<ProviderSyncError>()
         val emptyDataTypes = mutableListOf<ProviderSyncEmptyDataType>()
-        var lastProviderRequestCompletedAtNanos: Long? = null
 
-        items.forEach { item ->
-            progress.itemStarted(item)
-            val windowBatchExternalId =
-                adapter.batchExternalId(
-                    providerInstanceId = account.providerInstanceId,
-                    item = item,
-                )
-            // Keyed by window start so the open day and a clamped catch-up window compare against
-            // the same snapshot as the completed day.
-            val windowKey = "${adapter.providerCode}:${account.providerInstanceId}:${item.dataType}:${item.from}"
-            val batchExternalId = if (request.refresh) "$windowBatchExternalId:run:$runId" else windowBatchExternalId
+        suspend fun syncWindow(
+            item: ProviderSyncItem,
+            windowKey: String,
+        ) {
+            val windowBatchExternalId = "$windowKey:${item.to}"
+            val refresh = request.refresh || adapter.alwaysRefresh(item.dataType)
             val existingBatch =
-                if (request.refresh) {
+                if (refresh) {
                     null
                 } else {
-                    store.findExistingBatch(sourceInstanceId, batchExternalId)
+                    store.findExistingBatch(sourceInstanceId, windowBatchExternalId)
                 }
             if (existingBatch?.status == BatchStatus.Processed) {
                 batches += cachedBatchResponse(item.dataType, existingBatch.id)
@@ -103,43 +156,21 @@ class ProviderSyncPipeline(
                     "provider_sync_cache_hit",
                     mapOf(
                         "provider" to adapter.providerCode,
-                        "providerInstanceId" to account.providerInstanceId,
+                        "providerInstanceId" to providerInstanceId,
                         "dataType" to item.dataType,
                         "batchId" to existingBatch.id,
                         "from" to item.from,
                     ),
                 )
                 progress.itemCompleted(item)
-                return@forEach
+                return
             }
 
             try {
-                val fetched =
-                    try {
-                        throttledFetch(
-                            adapter = adapter,
-                            lastCompletedAtNanos = lastProviderRequestCompletedAtNanos,
-                            accessToken = token.accessToken,
-                            item = item,
-                        ).also { lastProviderRequestCompletedAtNanos = it.completedAtNanos }.batch
-                    } catch (exception: Throwable) {
-                        if (exception is CancellationException) throw exception
-                        if (!adapter.isUnauthorized(exception)) throw exception
-                        token =
-                            obtainAccessToken(
-                                adapter = adapter,
-                                providerInstanceId = account.providerInstanceId,
-                                now = clock.instant(),
-                                forceRefresh = true,
-                                usedRefreshToken = token.refreshToken,
-                            )
-                        throttledFetch(
-                            adapter = adapter,
-                            lastCompletedAtNanos = lastProviderRequestCompletedAtNanos,
-                            accessToken = token.accessToken,
-                            item = item,
-                        ).also { lastProviderRequestCompletedAtNanos = it.completedAtNanos }.batch
-                    }
+                val fetched = fetch(item)
+                if (fetched.hasDeferredRecords) {
+                    store.invalidateManualWindow(sourceInstanceId, windowKey)
+                }
 
                 if (fetched.records.isEmpty() && adapter.recordEmptyDataTypes) {
                     emptyDataTypes +=
@@ -169,18 +200,26 @@ class ProviderSyncPipeline(
                         ),
                     )
                     progress.itemCompleted(item)
-                    return@forEach
+                    return
                 }
 
                 val records = fetched.records.collapseDuplicateProviderRecordIds()
-                val snapshot = IngestionSnapshot(windowKey, fetched.copy(records = records).contentHash())
-                if (request.refresh) {
+                val snapshot =
+                    IngestionSnapshot(
+                        windowKey,
+                        fetched.copy(records = records).contentHash(),
+                        fetched.groupsByRecordId,
+                        fetched.changesByRecordId,
+                    )
+                // A manual backfill must be able to retry a window that only yielded some of its records.
+                val cacheWindow = !refresh && !fetched.hasDeferredRecords
+                if (!cacheWindow) {
                     store
                         .reusableBatchId(sourceInstanceId, windowKey, snapshot.contentHash)
                         ?.let { batchId ->
                             batches += cachedBatchResponse(item.dataType, batchId)
                             progress.itemCompleted(item)
-                            return@forEach
+                            return
                         }
                 }
 
@@ -191,14 +230,14 @@ class ProviderSyncPipeline(
                     store.ingest(
                         ProviderIngestionCommand(
                             providerCode = adapter.providerCode,
-                            providerInstanceId = account.providerInstanceId,
-                            batchExternalId = batchExternalId,
+                            providerInstanceId = providerInstanceId,
+                            batchExternalId = if (cacheWindow) windowBatchExternalId else "$windowBatchExternalId:run:$runId",
                             dataType = item.dataType,
                             ingestedAt = ingestedAt,
                             sourcePayload =
                                 buildJsonObject {
                                     put("provider", adapter.providerCode)
-                                    put("providerInstanceId", account.providerInstanceId)
+                                    put("providerInstanceId", providerInstanceId)
                                     put("requestedFrom", item.from.toString())
                                     put("requestedTo", item.to.toString())
                                     put("dataType", item.dataType)
@@ -231,7 +270,7 @@ class ProviderSyncPipeline(
                 // exception detail (DB errors, provider response bodies, stack hints) never reaches
                 // the browser via the sync response or the thrown UpstreamProviderException below.
                 val rawMessage = exception.message?.take(500)
-                val clientMessage = adapter.syncFailureMessage
+                val clientMessage = adapter.syncFailureMessage(code)
                 val providerAttributes = adapter.errorAttributes(exception)
                 logger.warnWithContext(
                     "provider_data_type_failed",
@@ -256,6 +295,20 @@ class ProviderSyncPipeline(
                     )
                 progress.itemCompleted(item)
             }
+        }
+
+        items.forEach { item ->
+            progress.itemStarted(item)
+            val prefix = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}"
+            val windowKey = "$prefix:${item.from}"
+            // Clipped ranges can contain the same workout. Serialize the day but cache each exact range.
+            val lockKey =
+                if (adapter.windowing(item.dataType) == SyncWindowing.ClippedUtcDays) {
+                    "$prefix:${item.from.truncatedTo(ChronoUnit.DAYS)}"
+                } else {
+                    windowKey
+                }
+            withWindowLock(lockKey) { syncWindow(item, windowKey) }
         }
 
         val status =
@@ -294,7 +347,7 @@ class ProviderSyncPipeline(
 
         return ProviderSyncSummary(
             providerCode = adapter.providerCode,
-            providerInstanceId = account.providerInstanceId,
+            providerInstanceId = providerInstanceId,
             requestedFrom = request.from,
             requestedTo = request.to,
             status = status,

@@ -1,8 +1,8 @@
 package me.aquitano.health.test
 
 import kotlinx.coroutines.CompletableDeferred
-import me.aquitano.health.domain.HealthProvider
 import me.aquitano.health.domain.HealthProviderDescriptor
+import me.aquitano.health.domain.OAuthHealthProvider
 import me.aquitano.health.domain.ProviderConnection
 import me.aquitano.health.domain.ProviderSyncProgressSink
 import me.aquitano.health.domain.ProviderSyncRequest
@@ -11,10 +11,10 @@ import me.aquitano.health.domain.SyncStatus
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 
-/** A provider without OAuth that syncs steps and reports every sync as processed. */
+/** A provider with stubbed OAuth that syncs steps and reports every sync as processed. */
 open class FakeProvider(
     final override val providerCode: String,
-) : HealthProvider {
+) : OAuthHealthProvider {
     val syncCalls = AtomicInteger(0)
     val requests = mutableListOf<ProviderSyncRequest>()
 
