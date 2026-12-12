@@ -108,6 +108,22 @@ class IngestionRepository {
             .map(::toExistingBatch)
             .singleOrNull()
 
+    // Manual IDs end in the UTC timestamp. Release every end time for this window, leaving :run:<id> batches intact.
+    fun invalidateManualWindow(
+        sourceInstanceId: Int,
+        windowKey: String,
+    ) {
+        TransactionManager.current().exec(
+            """
+            UPDATE ingestion_batches
+            SET batch_external_id = batch_external_id || '#deferred:' || id, updated_at = now()
+            WHERE source_instance_id = ? AND sync_window_key = ?
+              AND status = 'processed' AND batch_external_id LIKE '%Z'
+            """.trimIndent(),
+            listOf(IntegerColumnType() to sourceInstanceId, TextColumnType() to windowKey),
+        )
+    }
+
     // Both the original batch and its aliases claim the same upload ID, in separate tables.
     fun lockImportRequest(
         sourceInstanceId: Int,

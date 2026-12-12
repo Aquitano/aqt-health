@@ -522,7 +522,7 @@ class ProviderSyncPipelineTest {
     /** In-memory [ProviderSyncStore] with counters for the interactions the tests assert on. */
     private open class FakeStore(
         private var account: SyncAccount = syncAccount(),
-        private val existingBatch: ExistingProviderBatch? = null,
+        private var existingBatch: ExistingProviderBatch? = null,
     ) : ProviderSyncStore {
         var needsReauthCode: String? = null
         var refreshFailureMessage: String? = null
@@ -609,6 +609,13 @@ class ProviderSyncPipelineTest {
             sourceInstanceId: Int,
             batchExternalId: String,
         ): ExistingProviderBatch? = existingBatch
+
+        override suspend fun invalidateManualWindow(
+            sourceInstanceId: Int,
+            windowKey: String,
+        ) {
+            existingBatch = null
+        }
 
         override suspend fun reusableBatchId(
             sourceInstanceId: Int,

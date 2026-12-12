@@ -79,6 +79,11 @@ interface ProviderSyncStore {
         batchExternalId: String,
     ): ExistingProviderBatch?
 
+    suspend fun invalidateManualWindow(
+        sourceInstanceId: Int,
+        windowKey: String,
+    )
+
     /** The processed batch whose snapshot still matches [contentHash] for this window, if any. */
     suspend fun reusableBatchId(
         sourceInstanceId: Int,
@@ -209,6 +214,11 @@ class OAuthProviderSyncStore(
         ingestionService
             .findExistingBatch(sourceInstanceId, batchExternalId)
             ?.let { batch -> ExistingProviderBatch(batch.id, batch.status) }
+
+    override suspend fun invalidateManualWindow(
+        sourceInstanceId: Int,
+        windowKey: String,
+    ) = ingestionService.invalidateManualWindow(sourceInstanceId, windowKey)
 
     override suspend fun reusableBatchId(
         sourceInstanceId: Int,

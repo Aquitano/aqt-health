@@ -145,6 +145,9 @@ class ProviderSyncPipeline(
 
             try {
                 val fetched = fetch(item)
+                if (fetched.hasDeferredRecords) {
+                    store.invalidateManualWindow(sourceInstanceId, windowKey)
+                }
 
                 if (fetched.records.isEmpty() && adapter.recordEmptyDataTypes) {
                     emptyDataTypes +=

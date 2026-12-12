@@ -21,6 +21,7 @@ import me.aquitano.health.test.PostgresIntegrationTest
 import me.aquitano.health.test.PostgresTestDatabase
 import me.aquitano.health.test.TEST_TOKEN_ENCRYPTION_KEY
 import me.aquitano.health.test.countRows
+import me.aquitano.health.test.execute
 import me.aquitano.health.test.ingestionService
 import me.aquitano.health.test.queryInt
 import me.aquitano.health.test.queryString
@@ -284,6 +285,55 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             assertEquals(2, fixture.client.fetchRequests.size)
             backfill(other, invalid, refresh = true)
             assertEquals("{70,80,83}", fixture.databaseConfig.queryString(weights))
+            backfill(other, weightPoint(72_000.0, name = null))
+            assertEquals("{72,80,83}", fixture.databaseConfig.queryString(weights))
+            assertEquals(4, fixture.client.fetchRequests.size)
+            backfill(named, other, invalid, refresh = true)
+            backfill(named, other, weightPoint(74_000.0, name = null))
+            assertEquals("{74,80,83}", fixture.databaseConfig.queryString(weights))
+            val afterCorrection = fixture.provider.sync(request, fixture.now)
+            assertTrue(afterCorrection.batches.single().duplicateBatch)
+            assertEquals(6, fixture.client.fetchRequests.size)
+        }
+
+    @Test
+    fun legacyReadingGroupsNeedAFreshSnapshotEvenWhenGoogleReturnsTheSameData() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.Weight
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code))
+
+            suspend fun sync(
+                vararg kg: Int,
+                refresh: Boolean = false,
+            ) {
+                val points = kg.map { weightPoint(it * 1000.0, name = null) }
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points))
+                fixture.provider.sync(request.copy(refresh = refresh), fixture.now)
+            }
+
+            val db = fixture.databaseConfig
+            val clearGroups = "UPDATE ingestion_records SET snapshot_group = NULL, snapshot_group_complete = NULL"
+            sync(60, 70)
+            db.execute(clearGroups)
+            sync(60, refresh = true)
+            db.execute(clearGroups)
+            listOf("V50__legacy_google_reading_groups", "V51__invalidate_legacy_google_windows").forEach { migration ->
+                db.execute(checkNotNull(javaClass.getResource("/db/migration/$migration.sql")).readText())
+            }
+            assertEquals(2, db.countRows("scalar_samples"))
+            assertEquals(1, db.queryInt("SELECT count(*) FROM ingestion_records WHERE snapshot_group_complete IS FALSE"))
+
+            sync(60, refresh = true)
+            assertEquals(60, db.queryInt("SELECT sum(value) FROM scalar_samples"))
+            sync(65)
+            assertEquals(65, db.queryInt("SELECT sum(value) FROM scalar_samples"))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(4, fixture.client.fetchRequests.size)
         }
 
     @Test

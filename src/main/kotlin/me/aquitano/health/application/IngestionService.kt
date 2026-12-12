@@ -56,6 +56,13 @@ class IngestionService(
         ingestionRepository.findBatchByExternalId(sourceInstanceId, batchExternalId)
     }
 
+    suspend fun invalidateManualWindow(
+        sourceInstanceId: Int,
+        windowKey: String,
+    ) = suspendDbTransaction(db = database) {
+        ingestionRepository.invalidateManualWindow(sourceInstanceId, windowKey)
+    }
+
     suspend fun reusableSyncBatchId(
         sourceInstanceId: Int,
         windowKey: String,
