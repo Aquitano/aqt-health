@@ -50,36 +50,53 @@ import kotlin.test.assertTrue
 
 class ReplayServiceTest : PostgresIntegrationTest() {
     @Test
-    fun lateGoogleResponsesCannotMoveAnEditedWorkoutAndTrackBackAcrossMidnight() = checkGoogleWorkoutMove(upgrade = false)
+    fun lateGoogleResponsesCannotMoveAnEditedWorkoutAndTrackBackAcrossMidnight() = checkGoogleWorkoutMove(GoogleHistory.Live)
 
     @Test
-    fun upgradingAfterATitleEditKeepsTheTrackOnTheNewDay() = checkGoogleWorkoutMove(upgrade = true)
+    fun upgradingAfterATitleEditKeepsTheTrackOnTheNewDay() = checkGoogleWorkoutMove(GoogleHistory.CorrectedBeforeUpgrade)
 
-    private fun checkGoogleWorkoutMove(upgrade: Boolean) =
+    @Test
+    fun upgradingWithAStaleGoogleProjectionRecoversTheMovedWorkoutAndTrack() = checkGoogleWorkoutMove(GoogleHistory.StaleBeforeUpgrade)
+
+    @Test
+    fun aNewerWorkoutCanMoveBackBeforeTheLegacyTrackRepair() = checkGoogleWorkoutMove(GoogleHistory.MovedBackOnV53)
+
+    private enum class GoogleHistory { Live, CorrectedBeforeUpgrade, StaleBeforeUpgrade, MovedBackOnV53 }
+
+    private fun checkGoogleWorkoutMove(history: GoogleHistory) =
         runBlocking {
             val fixture = Fixture()
             val id = "users/me/dataTypes/exercise/dataPoints/7"
             val edited = "2026-04-20T00:10:00Z"
             val original = "2026-04-19T23:50:00Z"
-            val query = "SELECT COUNT(*) FROM record_details WHERE start_at = '$edited'"
+            val expected = if (history == GoogleHistory.MovedBackOnV53) original else edited
+            val query = "SELECT COUNT(*) FROM record_details WHERE start_at = '$expected'"
 
             suspend fun ingest(
                 start: String,
                 updated: String,
                 title: String = "Run",
+                legacy: Boolean = false,
+                withTrack: Boolean = true,
             ) {
                 val end = Instant.parse(start).plusSeconds(1200).toString()
                 val workout = Workout(id, start, end, title, details = buildJsonObject { put("updateTime", updated) })
                 val track = DataPoint(id, "exercise-tcx", start, end, buildJsonObject { put("tcx", start) })
-                val changed = Instant.parse(updated)
-                for (record in listOf(workout, track)) {
+                val changes = if (legacy) emptyMap() else mapOf(id to Instant.parse(updated))
+                for (record in if (withTrack) listOf(workout, track) else listOf(workout)) {
                     val type = if (record is Workout) "exercise" else "exercise-tcx"
+                    val key = if (legacy) type else "$type:v2"
                     fixture.ingestionService.ingestBatch(
                         IngestionBatchRequest("google_health", "watch", ingestedAt = end, sourcePayload = buildJsonObject {}, records = listOf(record)),
                         fixture.clock.instant(),
-                        IngestionSnapshot("google_health:watch:$type:$start", updated, changesByRecordId = mapOf(id to changed)),
+                        IngestionSnapshot("google_health:watch:$key:$start", updated, changesByRecordId = changes),
                     )
                 }
+            }
+
+            fun migrate(name: String) {
+                val sql = ReplayServiceTest::class.java.getResource("/db/migration/$name.sql")
+                fixture.config.execute(checkNotNull(sql).readText())
             }
 
             suspend fun checkReplay() {
@@ -89,13 +106,20 @@ class ReplayServiceTest : PostgresIntegrationTest() {
                 assertEquals(2, fixture.config.queryInt(query))
             }
 
-            if (upgrade) ingest(original, "2026-04-20T01:00:00Z")
-            ingest(edited, "2026-04-20T02:00:00Z")
+            val upgrade = history != GoogleHistory.Live
+            if (history == GoogleHistory.CorrectedBeforeUpgrade) ingest(original, "2026-04-20T01:00:00Z", legacy = true)
+            ingest(edited, "2026-04-20T02:00:00Z", legacy = upgrade)
             if (upgrade) {
-                ingest(edited, "2026-04-20T03:00:00Z", "Night run")
-                fixture.config.execute("UPDATE ingestion_records SET provider_changed_at = NULL")
-                val migration = ReplayServiceTest::class.java.getResource("/db/migration/V53__google_exercise_change_times.sql")
-                fixture.config.execute(checkNotNull(migration).readText())
+                ingest(edited, "2026-04-20T03:00:00Z", "Night run", legacy = true)
+                if (history != GoogleHistory.CorrectedBeforeUpgrade) {
+                    ingest(original, "2026-04-20T01:00:00Z", legacy = true)
+                    assertEquals(2, fixture.config.queryInt("SELECT COUNT(*) FROM record_details WHERE start_at = '$original'"))
+                }
+                migrate("V53__google_exercise_change_times")
+                if (history == GoogleHistory.MovedBackOnV53) {
+                    ingest(original, "2026-04-20T04:00:00Z", withTrack = false)
+                }
+                migrate("V54__recover_google_exercise_tracks")
                 checkReplay()
             }
             ingest(original, "2026-04-20T01:00:00Z")
