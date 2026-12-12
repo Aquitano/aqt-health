@@ -121,12 +121,11 @@ class ProviderSyncPipeline(
             val windowKey = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}:${item.from}"
             val windowBatchExternalId = "$windowKey:${item.to}"
             val refresh = request.refresh || adapter.alwaysRefresh(item.dataType)
-            val batchExternalId = if (refresh) "$windowBatchExternalId:run:$runId" else windowBatchExternalId
             val existingBatch =
                 if (refresh) {
                     null
                 } else {
-                    store.findExistingBatch(sourceInstanceId, batchExternalId)
+                    store.findExistingBatch(sourceInstanceId, windowBatchExternalId)
                 }
             if (existingBatch?.status == BatchStatus.Processed) {
                 batches += cachedBatchResponse(item.dataType, existingBatch.id)
@@ -186,7 +185,9 @@ class ProviderSyncPipeline(
                         fetched.groupsByRecordId,
                         fetched.changesByRecordId,
                     )
-                if (refresh) {
+                // A manual backfill must be able to retry a window that only yielded some of its records.
+                val cacheWindow = !refresh && !fetched.hasDeferredRecords
+                if (!cacheWindow) {
                     store
                         .reusableBatchId(sourceInstanceId, windowKey, snapshot.contentHash)
                         ?.let { batchId ->
@@ -204,7 +205,7 @@ class ProviderSyncPipeline(
                         ProviderIngestionCommand(
                             providerCode = adapter.providerCode,
                             providerInstanceId = providerInstanceId,
-                            batchExternalId = batchExternalId,
+                            batchExternalId = if (cacheWindow) windowBatchExternalId else "$windowBatchExternalId:run:$runId",
                             dataType = item.dataType,
                             ingestedAt = ingestedAt,
                             sourcePayload =

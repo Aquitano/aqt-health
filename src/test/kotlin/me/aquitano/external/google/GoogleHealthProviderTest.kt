@@ -228,43 +228,54 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             val from = Instant.parse("2026-04-01T00:00:00Z")
             val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code), refresh = true)
 
-            fun reading(
-                glucose: Int,
-                meal: String? = null,
-            ) = buildJsonObject {
-                putJsonObject("bloodGlucose") {
-                    putJsonObject("sampleTime") { put("physicalTime", "2026-04-01T08:30:00Z") }
-                    put("bloodGlucoseMilligramsPerDeciliter", glucose)
-                    if (meal != null) put("mealType", meal)
-                }
-            }
-
             suspend fun refresh(vararg points: JsonObject) {
                 fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points.toList()))
                 fixture.provider.sync(request, fixture.now)
             }
 
-            val breakfast = reading(95, "BREAKFAST")
-            val lunch = reading(95, "LUNCH")
+            val breakfast = glucosePoint(95, "BREAKFAST")
+            val lunch = glucosePoint(95, "LUNCH")
+            val meals =
+                "SELECT normalized_record_json #>> '{data,bloodGlucose,mealType}' AS meal FROM record_details d JOIN ingestion_records r ON r.id = d.ingestion_record_id"
             refresh(breakfast, lunch)
-            refresh(reading(100, "LUNCH"), breakfast)
+            refresh(glucosePoint(100, "BREAKFAST"), lunch)
             assertEquals(2, fixture.databaseConfig.countRows("record_details"))
             assertEquals(195, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            refresh(lunch, glucosePoint(-1, "BREAKFAST"))
+            assertEquals(195, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            assertEquals("BREAKFAST,LUNCH", fixture.databaseConfig.queryString("SELECT string_agg(meal, ',' ORDER BY meal) FROM ($meals) labels"))
             refresh(lunch, breakfast)
             assertEquals(2, fixture.databaseConfig.countRows("record_details"))
             assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
-            refresh(breakfast, reading(105, "DINNER"), reading(-1, "LUNCH"))
-            assertEquals(3, fixture.databaseConfig.countRows("record_details"))
-            refresh(breakfast, lunch)
-            assertEquals(2, fixture.databaseConfig.countRows("record_details"))
-            refresh(reading(95), reading(95))
+            refresh(glucosePoint(95), glucosePoint(95))
             assertEquals(1, fixture.databaseConfig.countRows("record_details"))
             assertEquals(1, fixture.databaseConfig.countRows("scalar_samples"))
-            assertNull(
-                fixture.databaseConfig.queryString(
-                    "SELECT normalized_record_json #>> '{data,bloodGlucose,mealType}' FROM record_details d JOIN ingestion_records r ON r.id = d.ingestion_record_id",
-                ),
-            )
+            assertNull(fixture.databaseConfig.queryString(meals))
+        }
+
+    @Test
+    fun manualBackfillKeepsNamedReadingsAndRetriesIncompleteGroups() =
+        runBlocking {
+            val fixture = Fixture()
+            MetricCatalogBootstrap(fixture.database).run()
+            fixture.storeAccount(accessToken = "access-token", refreshToken = "refresh-token")
+            val type = GoogleHealthDataType.BloodGlucose
+            val from = Instant.parse("2026-04-01T00:00:00Z")
+            val request = ProviderSyncRequest(from = from, to = from.plusSeconds(86400), dataTypes = listOf(type.code))
+
+            suspend fun backfill(value: Int) {
+                val points = listOf(glucosePoint(83, name = "named"), glucosePoint(95), glucosePoint(value))
+                fixture.client.fetchResults += listOf(GoogleHealthFetchResult(type, emptyList(), points))
+                fixture.provider.sync(request, fixture.now)
+            }
+
+            backfill(-1)
+            assertEquals(83, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            backfill(100)
+            assertEquals(278, fixture.databaseConfig.queryInt("SELECT SUM(value) FROM scalar_samples"))
+            val repeat = fixture.provider.sync(request, fixture.now)
+            assertTrue(repeat.batches.single().duplicateBatch)
+            assertEquals(2, fixture.client.fetchRequests.size)
         }
 
     @Test
@@ -697,6 +708,19 @@ class GoogleHealthProviderTest : PostgresIntegrationTest() {
             pages = listOf(GoogleHealthPage(0, payload)),
             dataPoints = listOf(point),
         )
+    }
+
+    private fun glucosePoint(
+        glucose: Int,
+        meal: String? = null,
+        name: String? = null,
+    ) = buildJsonObject {
+        if (name != null) put("dataPointName", name)
+        putJsonObject("bloodGlucose") {
+            putJsonObject("sampleTime") { put("physicalTime", "2026-04-01T08:30:00Z") }
+            put("bloodGlucoseMilligramsPerDeciliter", glucose)
+            if (meal != null) put("mealType", meal)
+        }
     }
 
     private fun stepsPoint(

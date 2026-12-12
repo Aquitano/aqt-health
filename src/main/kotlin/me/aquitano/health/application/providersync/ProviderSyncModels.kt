@@ -44,6 +44,7 @@ data class ProviderFetchedBatch(
     val records: List<IngestionRecord>,
     val groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
     val changesByRecordId: Map<String, Instant> = emptyMap(),
+    val hasDeferredRecords: Boolean = false,
 )
 
 data class ExistingProviderBatch(

@@ -336,6 +336,8 @@ curl -X POST http://localhost:8080/api/v2/providers/google-health/sync-jobs \
 
 By default the job reads the past seven days for all granted types. Most types use one-day UTC windows. Manual jobs reuse completed measurement windows. Scheduled runs refresh them. Account snapshots always refresh. Use `aqt-health sync google-health dataTypes=exercise,weight` for a smaller job. For a backfill, pass both `from` and `to` as UTC timestamps, up to 1,095 days per job.
 
+If an unnamed measurement has an invalid value, the server waits for a complete set of unnamed readings of that type at that timestamp. Other timestamps and readings with Google IDs still sync. You can retry the same backfill after Google corrects the value.
+
 - `exercise` adds workouts with Google's session metrics, splits and events. With location and fitness access, `exercise-tcx` stores [GPS tracks](https://developers.google.com/health/data-types/workouts) separately under the same provider record ID.
 - `activity` combines daily distance, calories, active minutes, elevation and heart rate. Google takes priority over Withings for a whole activity summary. Overnight daily metrics carry the date of the morning the night ended.
 - `metrics` includes height, glucose, temperature, oxygen saturation and VO2 max. `data-points` exposes detailed records such as active and basal energy, meals, hydration, ECGs, mobility samples, notifications and mindfulness sessions. A data type can have permission and still have no records.

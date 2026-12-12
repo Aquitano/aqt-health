@@ -41,7 +41,8 @@ class GoogleHealthNormalizer(
     private fun GoogleHealthFetchResult.batch(
         records: List<IngestionRecord>,
         groupsByRecordId: Map<String, SnapshotGroup> = emptyMap(),
-    ) = ProviderFetchedBatch(JsonArray(pages.map { it.toJson() }), dataPoints, records, groupsByRecordId)
+        hasDeferredRecords: Boolean = false,
+    ) = ProviderFetchedBatch(JsonArray(pages.map { it.toJson() }), dataPoints, records, groupsByRecordId, hasDeferredRecords = hasDeferredRecords)
 
     private fun normalizeDataPoints(fetchResult: GoogleHealthFetchResult): List<IngestionRecord> {
         if (fetchResult.dataType.fetch == GoogleHealthFetch.Current) {
@@ -176,7 +177,7 @@ class GoogleHealthNormalizer(
         val definition = checkNotNull(ScalarMetricRegistry.find(metric))
         val prefix = "${dataType.code}:"
         val incomplete = hashSetOf<String>()
-        val readings =
+        val candidates =
             dataPoints.mapNotNull { point ->
                 val body = point.objOrNull(dataType.field) ?: return@mapNotNull null
                 val at = body.objOrNull("sampleTime")?.stringOrNull("physicalTime") ?: return@mapNotNull null
@@ -189,6 +190,8 @@ class GoogleHealthNormalizer(
                 val group = if (name == null) "$prefix$at:none" else null
                 Reading(ScalarSample(name ?: group, at, metric, value), point, group)
             }
+        // A missing value can shift every fallback ID at this instant onto a different reading.
+        val readings = if (incomplete.isEmpty()) candidates else candidates.filterNot { it.group != null && it.sample.measuredAt in incomplete }
         val samples = readings.map { it.sample }.withDistinctTimeKeys(prefix)
         // Identical scalar values can have distinct contexts. Sorted positions survive edits to the metadata.
         val details =
@@ -204,12 +207,12 @@ class GoogleHealthNormalizer(
             records += detail
             val reading = readings[index]
             if (reading.group != null) {
-                val group = SnapshotGroup(reading.group, reading.sample.measuredAt !in incomplete)
+                val group = SnapshotGroup(reading.group, complete = true)
                 groups[checkNotNull(sample.providerRecordId)] = group
                 groups[checkNotNull(detail.providerRecordId)] = group
             }
         }
-        return batch(records, groups)
+        return batch(records, groups, hasDeferredRecords = incomplete.isNotEmpty())
     }
 
     private fun normalizeDetail(
