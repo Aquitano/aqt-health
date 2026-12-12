@@ -3,6 +3,7 @@ package me.aquitano.health.application
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import me.aquitano.health.api.dto.DataPoint
+import me.aquitano.health.api.dto.MAX_WORKOUT_WEIGHT_KG
 import me.aquitano.health.api.dto.Workout
 import me.aquitano.health.domain.DetailedRecord
 import me.aquitano.health.domain.RecordDeletion
@@ -35,6 +36,9 @@ internal fun mapWorkout(
         exercise.sets.forEachIndexed { setIndex, set ->
             val setPath = "$path.sets[$setIndex]"
             requiredNonBlank(set.type, "$setPath.type", issues)
+            if (set.weightKg != null && set.weightKg !in -MAX_WORKOUT_WEIGHT_KG..MAX_WORKOUT_WEIGHT_KG) {
+                issues.add(ValidationIssue("$setPath.weightKg", ValidationIssueCodes.OutOfRange, "absolute weight must not exceed $MAX_WORKOUT_WEIGHT_KG kg"))
+            }
             validateNonNegative(set.reps, "$setPath.reps", issues)
             validateNonNegative(set.distanceMeters, "$setPath.distanceMeters", issues)
             validateNonNegative(set.durationSeconds, "$setPath.durationSeconds", issues)

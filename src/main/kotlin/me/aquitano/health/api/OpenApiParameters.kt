@@ -56,10 +56,8 @@ internal fun Operation.Builder.idempotencyKeyHeader() {
 
 internal fun Operation.Builder.readQueryParameters() {
     instantRangeParameters(
-        fromDescription =
-            "Inclusive start timestamp or date. Date-only values are interpreted by the endpoint's query service.",
-        toDescription =
-            "Exclusive end timestamp or date. Date-only values are interpreted by the endpoint's query service.",
+        fromDescription = "Inclusive start timestamp in ISO 8601 format with a UTC offset.",
+        toDescription = "Exclusive end timestamp in ISO 8601 format with a UTC offset.",
     )
     providerFilterParameters()
     latestParameter(

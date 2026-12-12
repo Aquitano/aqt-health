@@ -68,6 +68,28 @@ class IngestionRouteTest : PostgresIntegrationTest() {
         }
 
     @Test
+    fun ingestionRejectsWeightsThatWouldOverflowWorkoutVolume() =
+        testApplication {
+            val database = configureTestApplication()
+            val response =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """
+                        {"provider":"hevy","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                         "records":[{"type":"workout","title":"Legs","providerRecordId":"gym",
+                           "startAt":"2026-04-19T23:00:00Z","endAt":"2026-04-20T00:00:00Z",
+                           "exercises":[{"title":"Squat","sets":[{"type":"normal","weightKg":1e308,"reps":2}]}]}]}
+                        """.trimIndent(),
+                    )
+                }
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+            assertTrue(response.bodyAsText().contains("records[0].exercises[0].sets[0].weightKg"))
+            assertEquals(0, database.countRows("ingestion_batches"))
+        }
+
+    @Test
     fun mixedBatchPersistsIngestionAndMetricRecords() =
         testApplication {
             val database = configureTestApplication()

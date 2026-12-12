@@ -295,7 +295,7 @@ The first scheduled run reads the full Hevy workout event history. Later runs us
 
 For a one-off full refresh, run `aqt-health sync hevy`. A manual `from` and `to` select when the workout changed in Hevy. The `workouts` read filters on the workout start. All requests to Hevy are reads.
 
-Workouts include ordered exercises and sets, template and superset IDs, notes, routine references, set types, weights in kg, reps, RPE, duration, distance and custom metrics when logged. `volumeKg` sums weight times reps, including warmups, where both are present. Negative assistance weights count toward sets and reps only.
+Workouts include ordered exercises and sets, template and superset IDs, notes, routine references, set types, weights in kg, reps, RPE, duration, distance and custom metrics when logged. `volumeKg` sums weight times reps, including warmups, where both are present. Negative assistance weights count toward sets and reps only. To keep volume totals finite, the server rejects set weights outside ±1,000,000 kg.
 
 Each source reports its own sessions. The same workout can appear in both Hevy and a phone backup. Use `workouts provider=hevy` or `lifts provider=hevy` to count just the Hevy sessions.
 

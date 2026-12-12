@@ -48,9 +48,13 @@ data class WorkoutExercise(
     val sets: List<WorkoutSet> = emptyList(),
 )
 
+internal const val MAX_WORKOUT_WEIGHT_KG = 1_000_000.0
+
 @Serializable
 data class WorkoutSet(
     val type: String,
+    @JsonSchema.Minimum(-MAX_WORKOUT_WEIGHT_KG)
+    @JsonSchema.Maximum(MAX_WORKOUT_WEIGHT_KG)
     val weightKg: Double? = null,
     val reps: Int? = null,
     val distanceMeters: Double? = null,
