@@ -23,6 +23,7 @@ const server = Bun.serve({
     switch (url.pathname) {
       case "/api/v2/workouts":
       case "/api/v2/workouts/exercises":
+      case "/api/v2/data-points":
       case "/api/v2/data-points/catalog":
         return Response.json({ items: [], meta: { count: 0 } });
       case "/api/v2/providers/hevy/accounts":
@@ -125,6 +126,9 @@ const cli = (...argv: string[]) => cliAt(server.url.href, ...argv);
 test("shortcuts attach sources and keep latest compatible with the server", async () => {
   expect((await cli("workouts", "exercise=Bench press", "latest=true")).exitCode).toBe(0);
   expect(seen.at(-1)?.search).toBe("?exercise=Bench+press&latest=true&includeSource=true");
+  expect((await cli("data-points", "speed", "latest=TRUE")).exitCode).toBe(0);
+  expect(seen.at(-1)?.searchParams.has("limit")).toBe(false);
+  expect(seen.at(-1)?.searchParams.has("order")).toBe(false);
   await cli("day", "2026-03-29", "timezone=Europe/Berlin");
   expect(seen.at(-1)?.searchParams.get("date")).toBe("2026-03-29");
   await cli("data-points");
