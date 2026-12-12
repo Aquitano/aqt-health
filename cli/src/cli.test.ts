@@ -129,6 +129,8 @@ test("shortcuts attach sources and keep latest compatible with the server", asyn
   expect((await cli("data-points", "speed", "latest=TRUE")).exitCode).toBe(0);
   expect(seen.at(-1)?.searchParams.has("limit")).toBe(false);
   expect(seen.at(-1)?.searchParams.has("order")).toBe(false);
+  await cli("workouts", "latest=FALSE", "latest=TRUE");
+  expect(seen.at(-1)?.search).toBe("?latest=FALSE&latest=TRUE&includeSource=true&order=desc&limit=10");
   await cli("day", "2026-03-29", "timezone=Europe/Berlin");
   expect(seen.at(-1)?.searchParams.get("date")).toBe("2026-03-29");
   await cli("data-points");

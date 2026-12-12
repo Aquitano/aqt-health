@@ -245,7 +245,8 @@ function parseCommand(argv: string[], env: Env): Result<Command> {
   const fields = new Map(params);
   if (name === "workouts" || (name === "data-points" && arg)) {
     defaults.includeSource = "true";
-    if (fields.get("latest")?.toLowerCase() !== "true") {
+    const latest = params.find(([key]) => key === "latest")?.[1];
+    if (latest?.toLowerCase() !== "true") {
       defaults.order = "desc";
       if (!all) defaults.limit = "10";
     }
