@@ -312,6 +312,44 @@ class ProviderSyncPipelineTest {
         }
 
     @Test
+    fun deferredRefreshInvalidatesInFlightManualBatchForTheSameDay() =
+        runBlocking {
+            val resumeManual = CompletableDeferred<Unit>()
+            val manual = request.copy(to = Instant.parse("2026-04-01T10:00:00Z"))
+            val adapter =
+                object : FakeAdapter() {
+                    override suspend fun fetch(
+                        accessToken: String,
+                        item: ProviderSyncItem,
+                    ): ProviderFetchedBatch {
+                        val fetched = super.fetch(accessToken, item)
+                        if (item.to != manual.to) return fetched.copy(records = emptyList(), hasDeferredRecords = true)
+                        resumeManual.await()
+                        return fetched
+                    }
+                }
+            val store =
+                object : FakeStore() {
+                    var invalidated: ProviderIngestionCommand? = null
+
+                    override suspend fun invalidateManualWindow(
+                        sourceInstanceId: Int,
+                        windowKey: String,
+                    ) {
+                        invalidated = ingested.singleOrNull { it.snapshot.windowKey == windowKey }
+                    }
+                }
+            val pipeline = ProviderSyncPipeline(store, clock = Clock.fixed(now, ZoneOffset.UTC))
+            val backfill = async(start = CoroutineStart.UNDISPATCHED) { pipeline.sync(adapter, manual, now) }
+            val refresh = async(start = CoroutineStart.UNDISPATCHED) { pipeline.sync(adapter, request.copy(refresh = true), now) }
+            resumeManual.complete(Unit)
+            backfill.await()
+            refresh.await()
+
+            assertEquals(store.ingested.single(), store.invalidated)
+        }
+
+    @Test
     fun openDayRefreshReusesTheSnapshotAsThePollEndAdvances() =
         runBlocking {
             val store = FakeStore()

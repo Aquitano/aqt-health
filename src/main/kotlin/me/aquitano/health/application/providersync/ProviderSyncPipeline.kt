@@ -37,6 +37,29 @@ class ProviderSyncPipeline(
         providerInstanceId: String,
     ): Mutex = accountTokenLocks.computeIfAbsent("$providerCode:$providerInstanceId") { Mutex() }
 
+    private class WindowLock {
+        val mutex = Mutex()
+        var users = 0
+    }
+
+    private val windowLocks = mutableMapOf<String, WindowLock>()
+
+    private suspend fun withWindowLock(
+        windowKey: String,
+        action: suspend () -> Unit,
+    ) {
+        // Count waiters too, so a backfill can release old days without splitting a queue across two mutexes.
+        val lock = synchronized(windowLocks) { windowLocks.getOrPut(windowKey, ::WindowLock).apply { users++ } }
+        try {
+            lock.mutex.withLock { action() }
+        } finally {
+            synchronized(windowLocks) {
+                lock.users--
+                if (lock.users == 0) windowLocks.remove(windowKey)
+            }
+        }
+    }
+
     suspend fun sync(
         adapter: ProviderSyncAdapter,
         request: ProviderSyncRequest,
@@ -114,11 +137,10 @@ class ProviderSyncPipeline(
         val errors = mutableListOf<ProviderSyncError>()
         val emptyDataTypes = mutableListOf<ProviderSyncEmptyDataType>()
 
-        items.forEach { item ->
-            progress.itemStarted(item)
-            // Keyed by window start so the open day and a clamped catch-up window compare against
-            // the same snapshot as the completed day.
-            val windowKey = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}:${item.from}"
+        suspend fun syncWindow(
+            item: ProviderSyncItem,
+            windowKey: String,
+        ) {
             val windowBatchExternalId = "$windowKey:${item.to}"
             val refresh = request.refresh || adapter.alwaysRefresh(item.dataType)
             val existingBatch =
@@ -140,7 +162,7 @@ class ProviderSyncPipeline(
                     ),
                 )
                 progress.itemCompleted(item)
-                return@forEach
+                return
             }
 
             try {
@@ -177,7 +199,7 @@ class ProviderSyncPipeline(
                         ),
                     )
                     progress.itemCompleted(item)
-                    return@forEach
+                    return
                 }
 
                 val records = fetched.records.collapseDuplicateProviderRecordIds()
@@ -196,7 +218,7 @@ class ProviderSyncPipeline(
                         ?.let { batchId ->
                             batches += cachedBatchResponse(item.dataType, batchId)
                             progress.itemCompleted(item)
-                            return@forEach
+                            return
                         }
                 }
 
@@ -272,6 +294,14 @@ class ProviderSyncPipeline(
                     )
                 progress.itemCompleted(item)
             }
+        }
+
+        items.forEach { item ->
+            progress.itemStarted(item)
+            // A deferred refresh invalidates every end time for this window. It must also see
+            // any manual batch whose fetch started before the refresh.
+            val windowKey = "${adapter.providerCode}:$providerInstanceId:${adapter.cacheDataType(item.dataType)}:${item.from}"
+            withWindowLock(windowKey) { syncWindow(item, windowKey) }
         }
 
         val status =
