@@ -7,6 +7,7 @@ import me.aquitano.health.application.metric.common.repository.BaseMetricReadRep
 import me.aquitano.health.application.metric.common.repository.LocalDayOf
 import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.common.repository.TimeFilterMode
+import me.aquitano.health.application.metric.common.repository.TrendDay
 import me.aquitano.health.application.metric.steps.derived.CANONICAL_STEP_ALGORITHM_VERSION
 import me.aquitano.health.infrastructure.database.tables.CanonicalStepDayBucketContributionsTable
 import me.aquitano.health.infrastructure.database.tables.CanonicalStepSamplesTable
@@ -198,22 +199,18 @@ class CanonicalStepDerivationRepository : BaseMetricReadRepository() {
 
     private fun localDayOf(filters: ReadFilters) = LocalDayOf(CanonicalStepDayBucketContributionsTable.bucketStartAt, filters.timezone)
 
-    fun sumCanonicalStepDailySummaries(filters: ReadFilters): DashboardStepsSummaryRow {
+    internal fun trendDays(filters: ReadFilters): List<TrendDay> {
         val table = CanonicalStepDayBucketContributionsTable
-        val where =
-            localDayContributionConditions(filters)
-                ?: return DashboardStepsSummaryRow(steps = 0, dayCount = 0)
+        val where = localDayContributionConditions(filters) ?: return emptyList()
+        val day = localDayOf(filters)
         val total = table.value.sum()
-        val days = Count(localDayOf(filters), distinct = true)
-        val row =
-            table
-                .select(total, days)
-                .where(where and (table.algorithmVersion eq CANONICAL_STEP_ALGORITHM_VERSION))
-                .single()
-        return DashboardStepsSummaryRow(
-            steps = (row[total] ?: 0.0).roundToInt(),
-            dayCount = row[days].toInt(),
-        )
+        val latest = table.bucketEndAt.max()
+        val count = table.id.count()
+        return table
+            .select(day, table.sourceInstanceId, total, latest, count)
+            .where(where and (table.algorithmVersion eq CANONICAL_STEP_ALGORITHM_VERSION))
+            .groupBy(day, table.sourceInstanceId)
+            .map { TrendDay(it[day], it[table.sourceInstanceId], it[latest]!!.toInstant(), it[total]!!, it[count]) }
     }
 
     fun listCanonicalStepDailySummaries(filters: ReadFilters): List<StepDailySummaryResponse> {

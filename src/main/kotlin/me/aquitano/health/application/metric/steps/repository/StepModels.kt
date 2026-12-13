@@ -25,8 +25,3 @@ internal fun toStepSampleRow(row: ResultRow): StepSampleRow =
             row.getOrNull(IngestionRecordsTable.googleStepAllocationPriority)
                 ?: row[StepSamplesTable.ingestionRecordId],
     )
-
-data class DashboardStepsSummaryRow(
-    val steps: Int,
-    val dayCount: Int,
-)
