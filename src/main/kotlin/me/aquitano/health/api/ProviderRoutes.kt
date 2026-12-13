@@ -218,6 +218,7 @@ internal fun Route.providerRoutes() {
         errorResponses(notFound = true)
     }
     get("/api/v2/providers/{providerCode}/oauth/start") {
+        call.requireOwner()
         val code = call.providerCode()
         call.respond<ProviderOAuthStartResponse>(
             providerWorkflowService.startOAuth(

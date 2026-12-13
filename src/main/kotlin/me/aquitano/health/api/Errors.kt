@@ -27,6 +27,9 @@ fun Application.configureErrorHandling() {
         status(HttpStatusCode.Unauthorized) { call, status ->
             call.respondError(status, "unauthorized", "Missing or invalid API key", logEvent = "request_unauthorized")
         }
+        exception<OwnerKeyRequired> { call, _ ->
+            call.respondError(HttpStatusCode.Forbidden, "owner_key_required", "This operation requires an owner key", logEvent = "request_forbidden")
+        }
         exception<RequestValidationException> { call, cause ->
             call.respondError(
                 HttpStatusCode.BadRequest,

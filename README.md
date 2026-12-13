@@ -92,6 +92,21 @@ sh scripts/secrets.sh push backend dev
 
 `pull` replaces `.env` and refuses an empty export. `push` asks for confirmation. `diff` prints secret values, so keep its output out of shared logs.
 
+## Read-only keys for agents
+
+One installation holds one person's data. Give each agent its own read-only key. A key can read health summaries, individual measurements, workouts, source status and sync history for every connected device. It cannot change data, start OAuth, run syncs, manage keys or inspect raw ingestion and data point payloads. Workout and exercise notes and provider-specific workout details are omitted on agent reads. Titles and source identifiers remain visible.
+
+Run these commands in a private terminal with the CLI configured with the owner's `AQT_HEALTH_API_KEY`.
+
+```bash
+aqt-health agent-key create sleep
+aqt-health agent-key list
+```
+
+The create command returns `id`, `name` and `apiKey`. Store the returned `apiKey` in the agent's secret store as `AQT_HEALTH_API_KEY`. The server stores only its hash. The list command returns IDs, names and creation times. To revoke key 42, run `aqt-health agent-key revoke 42` as the owner. Revocation applies on the next request. To rotate a key without downtime, create one with a new name, switch the agent to it, then revoke the old ID.
+
+The owner API accepts `POST /api/v2/admin/agent-keys` with `{"name":"sleep"}`, `GET /api/v2/admin/agent-keys` and `DELETE /api/v2/admin/agent-keys/{id}`. An agent receives HTTP 403 with `owner_key_required` for restricted operations. A revoked key receives HTTP 401.
+
 ## Telemetry
 
 Logs always go to stdout. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` also exports HTTP server metrics and every log event over OTLP/HTTP. The OpenTelemetry SDK reads the standard `OTEL_*` variables. The app only sets the defaults for the service name (`aqt-health`), the protocol (`http/protobuf`) and traces (off). For OpenObserve:

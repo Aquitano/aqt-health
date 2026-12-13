@@ -74,6 +74,7 @@ fun coreModule(
     single { Clock.systemUTC() }
     single { Workload(get()) }
     singleOf(::ApiKeyHasher)
+    singleOf(::AgentKeyService)
     singleOf(::SupportRepository)
     singleOf(::MetricCatalogBootstrap)
 
