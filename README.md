@@ -365,6 +365,14 @@ Connecting and syncing work as for Google Health, under `/api/v2/providers/withi
 
 The raw Withings responses stay in the ingestion log in full. Metrics without a table yet, such as SpO2, temperature or vascular age, exist only there until a projection reads them.
 
+## Counting workouts across devices
+
+Use `aqt-health day 2026-04-19 modules=workouts timezone=Europe/Berlin` for one day's sessions. `workoutSummary.recordCount` counts the original records and `workoutCount` counts the sessions after matching copies. The day follows the local start time.
+
+The day view combines positive-length workouts with identical start and end times from different accounts when the activity, titles and exercises agree or supply no conflicting detail. The server matches biking, running, walking, strength training and weightlifting across [Health Connect](https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/ExerciseSessionRecord) and [Google Health](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints). It prefers a record with weighted sets, then logged reps, then other logged sets ahead of phone segments. With sources enabled, `alsoRecordedBy` lists the other accounts. Filtering by provider happens before matching.
+
+Different times, conflicting details or multiple records from one account keep the sessions separate. Overlapping sessions carry `possibleDuplicate`. Check them before using the count. The summary omits duration if there are no records or any unresolved overlaps. `aqt-health workouts` still returns every original.
+
 ## Reading data
 
 The server's OpenAPI document is the endpoint reference. The CLI lists it:

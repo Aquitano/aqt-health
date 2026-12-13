@@ -171,7 +171,10 @@ internal fun Route.readRoutes() {
         tag("Read")
         summary = "Get modular one-day health data"
         description =
-            "Returns only the requested one-day health modules for a local day. The `timezone` parameter defines the local-day UTC boundaries. Normalized data is merged across providers by default; provider and providerInstanceId narrow the source set, and includeSource attaches provider metadata to point-level objects where available."
+            "Returns the requested modules for one day in `timezone`. Use provider and providerInstanceId to filter sources, " +
+            "and includeSource for provider metadata. Workouts count matching cross-source copies with identical times once. " +
+            "Uncertain overlaps remain separate " +
+            "and carry possibleDuplicate. The workout summary omits duration for ambiguous days. Use /workouts for all originals."
         healthDayQueryParameters()
         responses {
             HttpStatusCode.OK {
