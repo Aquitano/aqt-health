@@ -169,6 +169,7 @@ fun metricsReadModule() =
         singleOf(::StepQueryService)
         singleOf(::DashboardQueryService)
         singleOf(::SleepSummaryReadService)
+        singleOf(::MorningBriefQueryService)
         singleOf(::HealthDayQueryService)
         singleOf(::TrendQueryService)
     }

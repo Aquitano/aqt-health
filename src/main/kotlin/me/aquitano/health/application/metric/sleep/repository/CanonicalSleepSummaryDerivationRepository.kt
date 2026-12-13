@@ -12,12 +12,15 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 
 /** Reads through the canonical_sleep_summaries view (a summary is hidden where a better-ranked or newer summary overlaps it, see V38). */
 class CanonicalSleepSummaryDerivationRepository : BaseMetricReadRepository() {
-    fun listCanonicalSleepSummaries(filters: ReadFilters): List<SleepSummaryResponse> {
+    fun listCanonicalSleepSummaries(
+        filters: ReadFilters,
+        byWakeTime: Boolean = false,
+    ): List<SleepSummaryResponse> {
         val where =
             timestampConditions(
                 filters = filters,
                 sourceInstanceIdColumn = CanonicalSleepSummariesTable.sourceInstanceId,
-                fromColumn = CanonicalSleepSummariesTable.startAt,
+                fromColumn = if (byWakeTime) CanonicalSleepSummariesTable.endAt else CanonicalSleepSummariesTable.startAt,
             ) ?: return emptyList()
 
         val keyset =
