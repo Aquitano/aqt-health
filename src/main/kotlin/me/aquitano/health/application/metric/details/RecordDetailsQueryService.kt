@@ -40,6 +40,18 @@ class RecordDetailsQueryService(
         return ExerciseSummariesResponse(suspendDbTransaction(db = database) { repository.exerciseSummaries(filters, exercise, templateId) })
     }
 
+    suspend fun progress(params: QueryParams): ExerciseProgressResponse {
+        val filters = params.summaryFilters()
+        val exercise = params.optional("exercise")
+        val templateId = params.optional("exerciseTemplateId")
+        val limit = params.int(QueryParamSpecs.progressLimit)
+        val rows =
+            suspendDbTransaction(db = database) {
+                repository.workouts(filters.copy(limit = limit, includeSource = true), exercise, templateId)
+            }
+        return exerciseProgress(rows, limit, exercise, templateId, filters.includeSource)
+    }
+
     suspend fun catalog(): DataPointCatalogResponse = DataPointCatalogResponse(suspendDbTransaction(db = database) { repository.catalog() })
 }
 

@@ -61,6 +61,25 @@ internal fun Route.readRoutes() {
         exerciseQueryParameters(summary = true)
         errorResponses()
     }
+    get("/api/v2/workouts/progress") {
+        call.respondRead { params -> details.progress(params) }
+    }.describe {
+        operationId = "getExerciseProgress"
+        tag("Read")
+        summary = "Compare working sets for each exercise and source"
+        description =
+            "Groups the most recent matching workouts by source and exercise template, or by title when no template exists. " +
+            "Compares best reps at the same weight and best weight at the same reps for like set types and reported effort. " +
+            "Warmups and assisted sets are separate. Notes and unrelated exercises are omitted."
+        progressQueryParameters()
+        responses {
+            HttpStatusCode.OK {
+                description = "Progress by exercise"
+                content { schema = buildSchema(typeOf<ExerciseProgressResponse>()) }
+            }
+        }
+        errorResponses()
+    }
     get("/api/v2/data-points/catalog") {
         call.respondRead { details.catalog() }
     }.describe {
