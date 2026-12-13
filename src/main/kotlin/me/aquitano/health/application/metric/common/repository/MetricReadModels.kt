@@ -25,3 +25,12 @@ data class ReadFilters(
     val cursor: Cursor? = null,
     val latest: Boolean = false,
 )
+
+/** Unrounded contribution of one source on one local date. */
+internal data class TrendDay(
+    val date: LocalDate,
+    val sourceInstanceId: Int,
+    val latestAt: Instant,
+    val total: Double,
+    val sampleCount: Long,
+)
