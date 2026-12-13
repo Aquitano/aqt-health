@@ -21,7 +21,7 @@ internal fun Route.adminRoutes() {
     val adminService by application.inject<AdminService>()
     val replayService by application.inject<ReplayService>()
 
-    get("/api/v2/admin/ingestion/batches") {
+    get("ingestion/batches") {
         call.respondRead { params ->
             adminService.listBatches(
                 params,
@@ -36,7 +36,7 @@ internal fun Route.adminRoutes() {
         adminQueryParameters(statusFilter = true)
         errorResponses()
     }
-    get("/api/v2/admin/ingestion/batches/{id}") {
+    get("ingestion/batches/{id}") {
         call.respondRead { params ->
             adminService.getBatchDetail(
                 call.parameters["id"],
@@ -57,7 +57,7 @@ internal fun Route.adminRoutes() {
         }
         errorResponses(notFound = true)
     }
-    get("/api/v2/admin/ingestion/failures") {
+    get("ingestion/failures") {
         call.respondRead { params ->
             adminService.listFailures(
                 params,
@@ -72,7 +72,7 @@ internal fun Route.adminRoutes() {
         adminQueryParameters(statusFilter = false)
         errorResponses()
     }
-    post("/api/v2/admin/replay") {
+    post("replay") {
         call.respond<ReplayJobStartResponse>(
             HttpStatusCode.Accepted,
             replayService.create(
@@ -102,7 +102,7 @@ internal fun Route.adminRoutes() {
             defaultError()
         }
     }
-    get("/api/v2/admin/replay/latest") {
+    get("replay/latest") {
         val job =
             replayService.latest()
                 ?: throw NotFoundException("Replay job not found")
@@ -114,7 +114,7 @@ internal fun Route.adminRoutes() {
         description = "Returns the most recently created replay job."
         errorResponses(notFound = true)
     }
-    get("/api/v2/admin/replay/{jobId}") {
+    get("replay/{jobId}") {
         val jobId = call.requiredPathParam("jobId")
         call.respond(HttpStatusCode.OK, replayService.get(jobId))
     }.describe {

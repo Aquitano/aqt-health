@@ -171,7 +171,11 @@ fun Application.configureRoutes(appConfig: AppConfig) {
             }
             providerRoutes()
             readRoutes()
-            adminRoutes()
+            route("/api/v2/admin") {
+                install(OwnerOnly)
+                adminRoutes()
+                agentKeyRoutes()
+            }
         }
     }
 }

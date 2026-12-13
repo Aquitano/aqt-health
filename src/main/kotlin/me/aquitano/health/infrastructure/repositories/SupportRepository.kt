@@ -1,6 +1,7 @@
 package me.aquitano.health.infrastructure.repositories
 
 import me.aquitano.health.infrastructure.database.suspendDbTransaction
+import me.aquitano.health.infrastructure.database.tables.AgentKeysTable
 import me.aquitano.health.infrastructure.database.tables.ApiClientsTable
 import me.aquitano.health.infrastructure.database.tables.SourceInstancesTable
 import me.aquitano.health.infrastructure.database.tables.SourcesTable
@@ -9,6 +10,7 @@ import me.aquitano.health.shared.normalizeProviderCode
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnoreAndGetId
 import org.jetbrains.exposed.v1.jdbc.select
@@ -26,6 +28,13 @@ data class SourceInstanceRef(
 data class ApiClientRef(
     val id: Int,
     val name: String,
+    val readOnly: Boolean = false,
+)
+
+data class AgentKeyRef(
+    val id: Int,
+    val name: String,
+    val createdAt: Instant,
 )
 
 enum class BootstrapApiClientOutcome {
@@ -90,12 +99,43 @@ class SupportRepository(
                     .select(ApiClientsTable.id, ApiClientsTable.name, ApiClientsTable.lastUsedAt)
                     .where { (ApiClientsTable.apiKeyHash eq apiKeyHash) and (ApiClientsTable.enabled eq true) }
                     .singleOrNull()
-                    ?: return@suspendDbTransaction null
+                    ?: return@suspendDbTransaction AgentKeysTable
+                        .select(AgentKeysTable.id, AgentKeysTable.name)
+                        .where { AgentKeysTable.apiKeyHash eq apiKeyHash }
+                        .singleOrNull()
+                        ?.let { ApiClientRef(it[AgentKeysTable.id].value, it[AgentKeysTable.name], readOnly = true) }
             val id = client[ApiClientsTable.id]
             if (shouldUpdateLastUsedAt(client[ApiClientsTable.lastUsedAt], now)) {
                 ApiClientsTable.update({ ApiClientsTable.id eq id }) { it[lastUsedAt] = now.toDbTimestamp() }
             }
             ApiClientRef(id = id.value, name = client[ApiClientsTable.name])
+        }
+
+    suspend fun createAgentKey(
+        name: String,
+        hash: String,
+        now: Instant,
+    ): Int? =
+        suspendDbTransaction(db = database) {
+            AgentKeysTable
+                .insertIgnoreAndGetId {
+                    it[AgentKeysTable.name] = name
+                    it[apiKeyHash] = hash
+                    it[createdAt] = now.toDbTimestamp()
+                }?.value
+        }
+
+    suspend fun listAgentKeys(): List<AgentKeyRef> =
+        suspendDbTransaction(db = database) {
+            AgentKeysTable
+                .select(AgentKeysTable.id, AgentKeysTable.name, AgentKeysTable.createdAt)
+                .orderBy(AgentKeysTable.id)
+                .map { AgentKeyRef(it[AgentKeysTable.id].value, it[AgentKeysTable.name], it[AgentKeysTable.createdAt].toInstant()) }
+        }
+
+    suspend fun revokeAgentKey(id: Int): Boolean =
+        suspendDbTransaction(db = database) {
+            AgentKeysTable.deleteWhere { AgentKeysTable.id eq id } > 0
         }
 
     /**

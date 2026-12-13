@@ -40,7 +40,10 @@ internal fun Route.readRoutes() {
     val details by application.inject<RecordDetailsQueryService>()
 
     get("/api/v2/workouts") {
-        call.respondRead { params -> details.workouts(params) }
+        call.respondRead { params ->
+            val response = details.workouts(params)
+            if (call.isAgent) response.copy(items = response.items.map { it.forAgent() }) else response
+        }
     }.describe {
         operationId = "listWorkouts"
         tag("Read")
@@ -70,6 +73,7 @@ internal fun Route.readRoutes() {
         errorResponses()
     }
     get("/api/v2/data-points") {
+        call.requireOwner()
         call.respondRead { params -> details.dataPoints(params) }
     }.describe {
         operationId = "listDataPoints"
@@ -161,10 +165,8 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/health/day") {
         call.respondRead { params ->
-            healthDayQueryService.getHealthDay(
-                params,
-                clock.instant(),
-            )
+            val day = healthDayQueryService.getHealthDay(params, clock.instant())
+            if (call.isAgent) day.copy(workouts = day.workouts?.map { it.forAgent() }) else day
         }
     }.describe {
         operationId = "getHealthDay"
@@ -340,3 +342,10 @@ internal fun Route.readRoutes() {
         errorResponses()
     }
 }
+
+private fun WorkoutResponse.forAgent(): WorkoutResponse =
+    copy(
+        notes = null,
+        details = null,
+        exercises = exercises.map { it.copy(notes = null) },
+    )

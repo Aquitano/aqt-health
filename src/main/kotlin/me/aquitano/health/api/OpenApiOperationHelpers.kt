@@ -87,6 +87,10 @@ internal fun Responses.Builder.commonErrors(
                 example("unauthorized", unauthorizedErrorExample())
             }
         }
+        HttpStatusCode.Forbidden {
+            description = "This operation requires an owner key"
+            content { schema = buildSchema(typeOf<ErrorResponse>()) }
+        }
     }
     if (notFound) {
         HttpStatusCode.NotFound {

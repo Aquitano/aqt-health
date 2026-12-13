@@ -21,6 +21,11 @@ Read data
   aqt-health endpoints [path]            List read endpoints or inspect parameters
   aqt-health get <path> [name=value]...  Read an API path such as metrics/heart_rate/daily
 
+Manage read-only keys with an owner key
+  aqt-health agent-key create <name>     Returns the secret once
+  aqt-health agent-key list              Show active names and IDs
+  aqt-health agent-key revoke <id>       Disable one key immediately
+
 Sync data
   aqt-health connect <google-health|withings>  Get the consent URL for a connection
   aqt-health sync <provider> [dataTypes=...] [from=... to=...] [pageSize=...]
@@ -70,7 +75,9 @@ type GetCommand = {
   maxItems: number;
   pretty: boolean;
 };
-type Write = { method: "PUT" | "POST"; body: string; idempotencyKey?: string };
+type Write =
+  | { method: "PUT" | "POST"; body: string; idempotencyKey?: string }
+  | { method: "DELETE"; body?: never; idempotencyKey?: never };
 type Command =
   | { kind: "help" }
   | { kind: "endpoints"; path: string | undefined; pretty: boolean }
@@ -177,6 +184,21 @@ function parseCommand(argv: string[], env: Env): Result<Command> {
   let pairs = trailing;
   const defaults: Record<string, string> = {};
   switch (name) {
+    case "agent-key": {
+      const usage = "Use agent-key create <name>, agent-key list or agent-key revoke <id>";
+      if (all || values["max-items"] !== undefined) return usageError(usage);
+      path = "admin/agent-keys";
+      if (arg === "list" && !trailing.length) break;
+      const [value] = trailing;
+      if (trailing.length !== 1 || !value) return usageError(usage);
+      if (arg === "create") {
+        return ok({ kind: "write", path, request: { method: "POST", body: JSON.stringify({ name: value }) }, pretty });
+      }
+      if (arg === "revoke" && /^[1-9]\d*$/.test(value)) {
+        return ok({ kind: "write", path: `${path}/${value}`, request: { method: "DELETE" }, pretty });
+      }
+      return usageError(usage);
+    }
     case "connect":
       if ((arg !== "google-health" && arg !== "withings") || trailing.length || all || values["max-items"] !== undefined) {
         return usageError("Use connect google-health or connect withings. Hevy uses AQT_HEALTH_HEVY_API_KEY on the server.");
@@ -340,7 +362,7 @@ async function requestJson(config: Config, url: URL, write?: Write): Promise<Res
       headers: {
         authorization: `Bearer ${config.apiKey}`,
         accept: "application/json",
-        ...(write && { "content-type": "application/json" }),
+        ...(write?.body !== undefined && { "content-type": "application/json" }),
         ...(write?.idempotencyKey && { "idempotency-key": write.idempotencyKey }),
       },
       // A followed redirect would resend the API key to a path the OAuth check never saw.

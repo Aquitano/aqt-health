@@ -45,7 +45,7 @@ private val RequestCompletionLogging =
                 mapOf(
                     "status" to status?.value?.toString().orEmpty(),
                     "durationMs" to durationMs.toString(),
-                    "clientId" to client?.id?.toString().orEmpty(),
+                    "clientId" to if (client?.readOnly == true) "agent:${client.id}" else client?.id?.toString().orEmpty(),
                     "clientName" to client?.name.orEmpty(),
                 )
             fields.forEach(MDC::put)
