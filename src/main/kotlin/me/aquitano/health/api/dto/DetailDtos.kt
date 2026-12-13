@@ -29,6 +29,8 @@ data class WorkoutResponse(
     val exercises: List<WorkoutExercise>,
     val details: JsonObject?,
     val source: SourceMetadataResponse?,
+    val alsoRecordedBy: List<SourceMetadataResponse>? = null,
+    val possibleDuplicate: Boolean? = null,
 )
 
 @Serializable
