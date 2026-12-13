@@ -14,6 +14,7 @@ Read data
   aqt-health day [YYYY-MM-DD] [modules=steps,sleep,workouts] [timezone=Europe/Berlin]
   aqt-health workouts [exercise="bench press"] [latest=true] [provider=hevy]
   aqt-health lifts ["bench press"]        Summarize sets, reps, top weight and volume
+  aqt-health progress ["bench press"]     Compare working sets from recent sessions
   aqt-health data-points [type]          List available data, or read one type
   aqt-health status [provider]           Check connections and granted data types
   aqt-health sync-job <provider> [id]    Check a job (default latest)
@@ -198,7 +199,9 @@ function parseCommand(argv: string[], env: Env): Result<Command> {
       pairs = rest;
       break;
     case "lifts":
-      path = "workouts/exercises";
+    case "progress":
+      if (name === "progress" && all) return usageError("progress summarizes recent sessions. Use limit=... or narrow the date range.");
+      path = name === "progress" ? "workouts/progress" : "workouts/exercises";
       if (arg?.includes("=")) pairs = rest;
       else if (arg) defaults.exercise = arg;
       defaults.includeSource = "true";
