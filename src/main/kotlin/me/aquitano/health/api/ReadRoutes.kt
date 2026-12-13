@@ -9,6 +9,7 @@ import io.ktor.server.routing.*
 import io.ktor.server.routing.openapi.*
 import me.aquitano.health.api.dto.*
 import me.aquitano.health.application.HealthDayQueryService
+import me.aquitano.health.application.MorningBriefQueryService
 import me.aquitano.health.application.SleepSummaryReadService
 import me.aquitano.health.application.TrendQueryService
 import me.aquitano.health.application.metric.activity.ActivityQueryService
@@ -29,6 +30,7 @@ internal fun Route.readRoutes() {
     val clock by application.inject<Clock>()
     val scalarMetricQueryService by application.inject<ScalarMetricQueryService>()
     val healthDayQueryService by application.inject<HealthDayQueryService>()
+    val morningBrief by application.inject<MorningBriefQueryService>()
     val stepQueryService by application.inject<StepQueryService>()
     val activityQueryService by application.inject<ActivityQueryService>()
     val dailyMetricQueryService by application.inject<DailyMetricQueryService>()
@@ -158,6 +160,24 @@ internal fun Route.readRoutes() {
             "Returns one count/min/max/avg bucket per local calendar day of `timezone` (UTC by default) for the metric type, covering whole days from `fromDate` through `toDate`, or the single `date`. At least one of them is required to bound the scan. Unknown metric types return 404."
         scalarDailySummaryQueryParameters()
         errorResponses(notFound = true)
+    }
+    get("/api/v2/health/brief") {
+        call.respondRead { params -> morningBrief.get(params, clock.instant()) }
+    }.describe {
+        operationId = "getMorningBrief"
+        tag("Read")
+        summary = "Compare sleep and recovery with the previous seven local dates"
+        description =
+            "Groups sleep by local wake date. Shows the main session, other sessions and optional daily readings. " +
+            "Only compares observations from the same source and measurement method. Intervals alone do not measure time asleep."
+        morningBriefQueryParameters()
+        responses {
+            HttpStatusCode.OK {
+                description = "Morning brief"
+                content { schema = buildSchema(typeOf<MorningBriefResponse>()) }
+            }
+        }
+        errorResponses()
     }
     get("/api/v2/health/day") {
         call.respondRead { params ->
