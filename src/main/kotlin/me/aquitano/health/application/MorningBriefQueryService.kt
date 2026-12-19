@@ -192,12 +192,13 @@ private class Session(
         if (span.source != other.span.source || other.inconsistent || inconsistent) return this
         val overlap = Duration.between(maxOf(span.start, other.span.start), minOf(span.end, other.span.end)).seconds
         if (overlap * 2 <= duration) return this
+        val total = summary?.totalSleepSeconds ?: candidate.totalSleepSeconds?.takeIf { it <= (inBed ?: duration) }
         val merged =
-            summary?.copy(
-                totalSleepSeconds = summary.totalSleepSeconds ?: candidate.totalSleepSeconds,
-                timeInBedSeconds = summary.timeInBedSeconds ?: candidate.timeInBedSeconds,
-                overnightHrvRmssdMs = summary.overnightHrvRmssdMs ?: candidate.overnightHrvRmssdMs,
-            ) ?: candidate
+            (summary ?: candidate).copy(
+                totalSleepSeconds = total,
+                timeInBedSeconds = inBed ?: candidate.timeInBedSeconds?.takeIf { it >= (total ?: measured ?: 0L) },
+                overnightHrvRmssdMs = summary?.overnightHrvRmssdMs ?: candidate.overnightHrvRmssdMs,
+            )
         return if (merged == summary) this else Session(span, merged, stages)
     }
 
