@@ -33,7 +33,8 @@ class MorningBriefRouteTest : PostgresIntegrationTest() {
                 "other",
                 """
                 {"type":"sleep_summary","startAt":"2026-03-27T22:00:00Z","endAt":"2026-03-28T05:30:00Z","totalSleepSeconds":21000},
-                {"type":"daily_metric","date":"2026-03-28","metricType":"nightly_hrv_rmssd","value":50}
+                {"type":"daily_metric","date":"2026-03-28","metricType":"nightly_hrv_rmssd","value":50},
+                {"type":"daily_metric","date":"2026-03-29","metricType":"nightly_hrv_rmssd","value":55}
                 """.trimIndent(),
             )
 
@@ -53,6 +54,27 @@ class MorningBriefRouteTest : PostgresIntegrationTest() {
             val daily = metrics.single().jsonObject
             assertEquals(42.0, daily.getValue("previousAvgValue").jsonPrimitive.double)
             assertEquals("ms", daily.getValue("unit").jsonPrimitive.content)
+        }
+
+    @Test
+    fun aLongerRecordingKeepsTheSameNightsSummaryEvenWhenANewerSummaryOverlapsIt() =
+        testApplication {
+            configureTestApplication()
+            ingest(
+                "watch",
+                """
+                {"type":"sleep_summary","startAt":"2026-03-28T22:00:00Z","endAt":"2026-03-29T06:00:00Z","totalSleepSeconds":25200},
+                {"type":"sleep_session","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:05:00Z"},
+                {"type":"sleep_summary","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:00:00Z","totalSleepSeconds":27000,"overnightHrvRmssd":42},
+                {"type":"sleep_summary","startAt":"2026-03-30T05:59:00Z","endAt":"2026-03-30T06:19:00Z","totalSleepSeconds":1200}
+                """.trimIndent(),
+            )
+            val sleep = brief("2026-03-30").getValue("sleep").jsonObject
+            val main = sleep.getValue("mainSession").jsonObject
+            assertEquals(29100, main.getValue("intervalSeconds").jsonPrimitive.int)
+            assertEquals(27000, main.getValue("totalSleepSeconds").jsonPrimitive.int)
+            assertEquals(42.0, main.getValue("overnightHrvRmssdMs").jsonPrimitive.double)
+            assertEquals(1800, sleep.getValue("deltaSeconds").jsonPrimitive.int)
         }
 
     @Test

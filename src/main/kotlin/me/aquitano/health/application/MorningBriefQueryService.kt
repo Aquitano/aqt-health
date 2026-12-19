@@ -6,6 +6,7 @@ import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.daily.repository.DailyMetricReadRepository
 import me.aquitano.health.application.metric.sleep.repository.*
 import me.aquitano.health.domain.DailyMetricTypes
+import me.aquitano.health.domain.MetricFamilies
 import me.aquitano.health.domain.roundToScalarPrecision
 import me.aquitano.health.infrastructure.database.suspendDbTransaction
 import me.aquitano.health.shared.SortDirection
@@ -18,6 +19,11 @@ import java.util.TreeMap
 import kotlin.math.roundToLong
 
 private const val BASELINE_DAYS = 7
+private val dailyRanks =
+    MetricCatalogBootstrap.providerRanks
+        .getValue(MetricFamilies.DAILY_METRIC)
+        .withIndex()
+        .associate { it.value to it.index }
 private val recoveryMetrics = setOf(DailyMetricTypes.RESTING_HEART_RATE, DailyMetricTypes.NIGHTLY_HRV_RMSSD)
 
 class MorningBriefQueryService(
@@ -48,20 +54,18 @@ class MorningBriefQueryService(
         // Copies of one session can end on opposite sides of local midnight.
         val sleepFilters =
             filters.copy(
-                fromDate = start.minusDays(1),
-                toDate = date.plusDays(1),
                 from = start.minusDays(1).atStartOfDay(zone).toInstant(),
                 to = date.plusDays(2).atStartOfDay(zone).toInstant(),
             )
         val readings =
             suspendDbTransaction(db = database) {
-                val (nights, stages, sources) = sleep.listCanonicalSleepNights(sleepFilters)
+                val sessions = sleep.sessionsByWakeTime(sleepFilters)
                 Readings(
-                    nights,
-                    stages,
-                    sources,
-                    summaries.listCanonicalSleepSummaries(sleepFilters, byWakeTime = true),
-                    daily.listCanonical(filters, recoveryMetrics),
+                    sessions,
+                    sleep.stagesForSessions(sessions.map { it.id }),
+                    sleep.sourceMetadataFor(sessions.mapTo(mutableSetOf()) { it.sourceInstanceId }),
+                    summaries.summariesByWakeTime(sleepFilters),
+                    daily.listBySource(filters, recoveryMetrics),
                 )
             }
         return MorningBriefResponse(date.toString(), zone.id, BASELINE_DAYS, readings.sleepOn(start, date, zone), readings.dailyOn(date))
@@ -69,7 +73,7 @@ class MorningBriefQueryService(
 }
 
 private data class Readings(
-    val nights: List<SleepNightRow>,
+    val recordings: List<SleepSessionRow>,
     val stages: Map<Int, List<SleepStageRow>>,
     val sources: Map<Int, SourceMetadataResponse>,
     val summaries: List<SleepSummaryResponse>,
@@ -78,8 +82,10 @@ private data class Readings(
     fun dailyOn(date: LocalDate): List<BriefDailyMetric> {
         val currentDate = date.toString()
         val (today, previous) = metrics.partition { it.date == currentDate }
-        return today.map { item ->
-            val values = previous.filter { it.metricType == item.metricType && it.source == item.source }.map { it.value }
+        val history = previous.groupBy { it.metricType to it.source }
+        val selected = today.sortedBy { dailyRanks[it.source?.provider] ?: Int.MAX_VALUE }.distinctBy { it.metricType }
+        return selected.map { item ->
+            val values = history[item.metricType to item.source].orEmpty().map { it.value }
             BriefDailyMetric(
                 metricType = item.metricType,
                 value = item.value,
@@ -128,8 +134,7 @@ private data class Readings(
                 Span(Instant.parse(it.startAt), Instant.parse(it.endAt), requireNotNull(it.source))
             }
         val recorded =
-            nights.map { night ->
-                val row = night.session
+            recordings.map { row ->
                 val span = Span(row.startAt, row.endAt, sources.getValue(row.sourceInstanceId))
                 Session(span, bySpan.remove(span), stages[row.id].orEmpty())
             }
@@ -145,8 +150,8 @@ private data class Span(
 
 private class Session(
     val span: Span,
-    private val summary: SleepSummaryResponse?,
-    stages: List<SleepStageRow>,
+    val summary: SleepSummaryResponse?,
+    private val stages: List<SleepStageRow>,
 ) {
     val duration = Duration.between(span.start, span.end).seconds
     private val measured = summary?.totalSleepSeconds ?: measuredSleep(stages)
@@ -177,6 +182,13 @@ private class Session(
         return seconds.takeIf { cursor == span.end }
     }
 
+    fun withSummaryFrom(other: Session): Session {
+        if (summary != null || other.summary == null || span.source != other.span.source || other.inconsistent) return this
+        val overlap = Duration.between(maxOf(span.start, other.span.start), minOf(span.end, other.span.end)).seconds
+        if (overlap * 2 <= duration) return this
+        return Session(span, other.summary, stages)
+    }
+
     fun response() =
         BriefSession(
             startAt = span.start.toString(),
@@ -190,20 +202,24 @@ private class Session(
         )
 }
 
-// Canonical summaries and sessions can overlap even across local midnight. Only a retained record can displace a shorter one.
+// Only a retained record can displace a shorter one, even across local midnight.
 private fun distinctSessions(rows: List<Session>): List<Session> {
     val preference =
         compareByDescending<Session> { it.duration }
             .thenByDescending { it.basis == SleepBasis.Summary }
             .thenByDescending { it.asleep != null }
-    val retained = TreeMap<Instant, Instant>()
-    val sessions = mutableListOf<Session>()
+    val retained = TreeMap<Instant, Session>()
     for (row in rows.sortedWith(preference)) {
         val (start, end) = row.span
-        if ((retained.floorEntry(start)?.value ?: Instant.MIN) > start) continue
-        if ((retained.ceilingKey(start) ?: Instant.MAX) < end) continue
-        retained[start] = end
-        sessions.add(row)
+        val previous = retained.floorEntry(start)?.value?.takeIf { it.span.end > start }
+        val next = retained.ceilingEntry(start)?.value?.takeIf { it.span.start < end }
+        if (previous == null && next == null) {
+            retained[start] = row
+        } else if (row.summary != null) {
+            for (recording in listOfNotNull(previous, next)) {
+                retained[recording.span.start] = recording.withSummaryFrom(row)
+            }
+        }
     }
-    return sessions
+    return retained.values.sortedWith(preference)
 }
