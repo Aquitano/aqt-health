@@ -25,28 +25,28 @@ private class Recording(
             ?.takeIf(String::isNotEmpty)
     private val labelType = label.replace(' ', '_')
     val activity = type?.let { healthConnectTypes[it] ?: it } ?: labelType.takeIf { it in healthConnectTypes.values }
-    val title = label.takeUnless { it in genericTitles || labelType == activity }
-    val loggedSets = workout.exercises.flatMap { it.sets }.filter { it.type != "segment" }
+    val title = label.takeUnless { it in genericTitles || labelType == activity || (source.provider == "google_health" && type != null) }
+    val exercises =
+        workout.exercises.mapNotNull { exercise ->
+            val sets = exercise.sets.filter { it.type != "segment" }
+            if (sets.isEmpty()) null else exercise.title.trim().lowercase() to sets
+        }
+    val loggedSets = exercises.flatMap { it.second }
     val weightedSets = loggedSets.count { it.weightKg != null && it.reps != null }
     val repSets = loggedSets.count { it.reps != null }
-    val exercises =
-        workout.exercises
-            .filter { exercise -> exercise.sets.any { it.type != "segment" } }
-            .map { it.title.trim().lowercase() }
-            .takeIf { it.isNotEmpty() }
 }
 
 private val genericTitles = setOf("workout", "exercise session", "gym")
 private val liftingTypes = setOf("weightlifting", "strength_training")
 
-// Health Connect exports ExerciseSessionRecord constants. Unmapped codes remain distinct from Google exercise types.
+// Backups store Android platform ExerciseSessionType values, which differ from the AndroidX constants.
 private val healthConnectTypes =
     mapOf(
-        "health-connect:8" to "biking",
-        "health-connect:56" to "running",
-        "health-connect:70" to "strength_training",
-        "health-connect:79" to "walking",
-        "health-connect:81" to "weightlifting",
+        "health-connect:4" to "biking",
+        "health-connect:33" to "running",
+        "health-connect:45" to "strength_training",
+        "health-connect:53" to "walking",
+        "health-connect:55" to "weightlifting",
     )
 
 private val preference =
@@ -73,8 +73,7 @@ private fun selectRecords(group: List<Recording>): List<Selection> {
             activities.size > 1 ||
             (activities.any { it !in liftingTypes } && group.any { it.activity == null && it.loggedSets.isNotEmpty() }) ||
             group.mapNotNull { it.title }.distinct().size > 1 ||
-            group.mapNotNull { it.exercises }.distinct().size > 1 ||
-            group.filter { it.loggedSets.isNotEmpty() }.distinctBy { it.loggedSets }.size > 1
+            group.filter { it.exercises.isNotEmpty() }.distinctBy { it.exercises }.size > 1
     if (conflicts) return group.map { Selection(it) }
     val ordered = group.sortedWith(preference)
     return listOf(Selection(ordered.first(), ordered.drop(1).map { it.source }))
