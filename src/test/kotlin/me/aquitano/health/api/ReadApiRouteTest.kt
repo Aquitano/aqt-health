@@ -1194,6 +1194,51 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
         }
 
     @Test
+    fun aBackupCorrectionToZeroClearsTheIntervalButKeepsTheDayObserved() =
+        testApplication {
+            configureTestApplication()
+
+            suspend fun upload(records: String) {
+                val response =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"health_connect","providerInstanceId":"phone","ingestedAt":"2026-04-21T10:00:00Z",
+                             "sourcePayload":{"format":"health_connect_export.db"},"records":[$records]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, response.status)
+            }
+
+            val at = """"startAt":"2026-04-20T09:00:00Z","endAt":"2026-04-20T09:15:00Z""""
+            upload(
+                """
+                {"type":"step_interval","startAt":"2026-04-19T09:00:00Z","endAt":"2026-04-19T09:15:00Z","steps":5},
+                {"type":"data_point","dataType":"steps","providerRecordId":"steps:abc",$at,"data":{"count":7}},
+                {"type":"step_interval","providerRecordId":"steps:abc:metric",$at,"steps":7}
+                """.trimIndent(),
+            )
+            upload(
+                """
+                {"type":"data_point","dataType":"steps","providerRecordId":"steps:abc",$at,"data":{"count":0}},
+                {"type":"step_interval_deletion","providerRecordId":"steps:abc:metric","deletedAt":"2026-04-20T09:00:00Z"}
+                """.trimIndent(),
+            )
+            val trend =
+                authorizedGet("/api/v2/dashboard/trends?toDate=2026-04-20&periodDays=1")
+                    .jsonBody()
+                    .getValue("steps")
+                    .jsonObject
+            assertEquals(0, trend.getValue("currentSteps").jsonPrimitive.int)
+            val coverage = trend.getValue("currentCoverage").jsonObject
+            assertEquals(1, coverage.getValue("observedDays").jsonPrimitive.int)
+            assertEquals(-100.0, trend.getValue("percentChange").jsonPrimitive.double)
+        }
+
+    @Test
     fun trendsSkipThePercentageWhileTodayIsStillUnderWay() =
         testApplication {
             configureTestApplication()
