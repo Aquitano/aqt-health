@@ -5,6 +5,10 @@ import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.httpMethod
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.RoutingPipelineCall
+import io.ktor.util.AttributeKey
 import me.aquitano.health.infrastructure.repositories.ApiClientRef
 import me.aquitano.health.infrastructure.repositories.SupportRepository
 import me.aquitano.health.infrastructure.security.ApiKeyHasher
@@ -18,14 +22,19 @@ internal class OwnerKeyRequired : RuntimeException()
 internal val ApplicationCall.isAgent: Boolean
     get() = principal<ApiClientRef>()?.readOnly == true
 
-internal fun ApplicationCall.requireOwner() {
-    if (isAgent) throw OwnerKeyRequired()
-}
+private val AgentRead = AttributeKey<Unit>("AgentRead")
 
-internal val OwnerOnly =
-    createRouteScopedPlugin("OwnerOnly") {
-        on(AuthenticationChecked) { call -> call.requireOwner() }
-    }
+internal fun Route.allowAgentReads(): Route = apply { attributes.put(AgentRead, Unit) }
+
+private fun ApplicationCall.allowsAgentRead(): Boolean {
+    val selected =
+        when (this) {
+            is RoutingCall -> route
+            is RoutingPipelineCall -> route
+            else -> return false
+        }
+    return request.httpMethod == HttpMethod.Get && selected.attributes.contains(AgentRead)
+}
 
 fun Application.configureAuthentication(
     supportRepository: SupportRepository,
@@ -47,7 +56,7 @@ fun Application.configureAuthentication(
             }
             authenticate { credential ->
                 val client = supportRepository.findEnabledApiClientByHash(apiKeyHasher.hash(credential.token), clock.instant())
-                if (client?.readOnly == true && request.httpMethod != HttpMethod.Get) throw OwnerKeyRequired()
+                if (client?.readOnly == true && !allowsAgentRead()) throw OwnerKeyRequired()
                 client
             }
         }

@@ -34,7 +34,7 @@ internal fun Route.adminRoutes() {
         description =
             "Lists ingestion batches by received timestamp and optional status for administrative inspection."
         adminQueryParameters(statusFilter = true)
-        errorResponses()
+        errorResponses(ownerOnly = true)
     }
     get("ingestion/batches/{id}") {
         call.respondRead { params ->
@@ -55,7 +55,7 @@ internal fun Route.adminRoutes() {
                 schema = integerSchema(minimum = 1.0, example = 42)
             }
         }
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
     get("ingestion/failures") {
         call.respondRead { params ->
@@ -70,7 +70,7 @@ internal fun Route.adminRoutes() {
         description =
             "Lists ingestion batches with failure status for administrative inspection."
         adminQueryParameters(statusFilter = false)
-        errorResponses()
+        errorResponses(ownerOnly = true)
     }
     post("replay") {
         call.respond<ReplayJobStartResponse>(
@@ -98,7 +98,7 @@ internal fun Route.adminRoutes() {
                     schema = buildSchema(typeOf<ReplayJobStartResponse>())
                 }
             }
-            commonErrors()
+            commonErrors(ownerOnly = true)
             defaultError()
         }
     }
@@ -112,7 +112,7 @@ internal fun Route.adminRoutes() {
         tag("Admin")
         summary = "Get latest replay job"
         description = "Returns the most recently created replay job."
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
     get("replay/{jobId}") {
         val jobId = call.requiredPathParam("jobId")
@@ -129,6 +129,6 @@ internal fun Route.adminRoutes() {
                 schema = buildSchema(typeOf<String>())
             }
         }
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
 }

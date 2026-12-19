@@ -39,7 +39,7 @@ fun Application.configureRoutes(appConfig: AppConfig) {
             get("/openapi") {
                 val doc = openApiSource.read(application, openApiBaseDoc)
                 call.respondText(doc.content, doc.contentType)
-            }.hide()
+            }.allowAgentReads().hide()
 
         // Production keeps the spec off the public surface: only API clients (the CLI lists
         // endpoints from it) can read it there, and Swagger UI is dev-only.
@@ -165,14 +165,13 @@ fun Application.configureRoutes(appConfig: AppConfig) {
                                 )
                             }
                         }
-                        commonErrors(conflict = true, payloadTooLarge = true)
+                        commonErrors(ownerOnly = true, conflict = true, payloadTooLarge = true)
                     }
                 }
             }
             providerRoutes()
             readRoutes()
             route("/api/v2/admin") {
-                install(OwnerOnly)
                 adminRoutes()
                 agentKeyRoutes()
             }

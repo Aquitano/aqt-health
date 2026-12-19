@@ -22,7 +22,7 @@ internal fun Route.agentKeyRoutes() {
         operationId = "listAgentKeys"
         tag("Admin")
         summary = "List active read-only keys without their secrets"
-        errorResponses()
+        errorResponses(ownerOnly = true)
     }
     post("agent-keys") {
         val request = call.receive<CreateAgentKeyRequest>()
@@ -38,7 +38,7 @@ internal fun Route.agentKeyRoutes() {
                 description = "The key is returned only when issued."
                 content { schema = buildSchema(typeOf<IssuedAgentKey>()) }
             }
-            commonErrors(conflict = true)
+            commonErrors(ownerOnly = true, conflict = true)
             defaultError()
         }
     }
@@ -54,6 +54,6 @@ internal fun Route.agentKeyRoutes() {
                 schema = integerSchema(minimum = 1.0, example = 1)
             }
         }
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
 }
