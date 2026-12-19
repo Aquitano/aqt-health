@@ -1,6 +1,13 @@
-# aqt-health
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img src="docs/assets/banner-light.svg" alt="aqt-health. health in your terminal. check your sleep, activity and workouts from the CLI." width="100%">
+</picture>
 
-A single-user health API built with Kotlin, Ktor, PostgreSQL, Exposed and Flyway. The server syncs Withings, Google Health and Hevy. The [CLI](#reading-data) lets you and your agents check connections, start syncs, import Android Health Connect backups and query the results as JSON.
+`aqt-health` syncs Withings, Google Health and Hevy into one personal PostgreSQL database. The [CLI](#reading-data) lets you and your agents check connections, start syncs, import Android Health Connect backups and query the results as JSON.
+
+The single-user API runs on Kotlin and Ktor. It uses Exposed for database access and Flyway for migrations.
 
 ## Run locally
 
