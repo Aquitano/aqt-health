@@ -10,8 +10,19 @@ import me.aquitano.health.infrastructure.database.tables.SleepSummariesTable
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.selectAll
 
-/** Reads through the canonical_sleep_summaries view (a summary is hidden where a better-ranked or newer summary overlaps it, see V38). */
 class CanonicalSleepSummaryDerivationRepository : BaseMetricReadRepository() {
+    internal fun summariesByWakeTime(filters: ReadFilters): List<SleepSummaryResponse> {
+        val table = SleepSummariesTable
+        val where = timestampConditions(filters, table.sourceInstanceId, table.endAt) ?: return emptyList()
+        return table
+            .selectAll()
+            .where(where)
+            .orderBy(table.id)
+            .toList()
+            .mapWithSource(table.sourceInstanceId, filters.includeSource, ::toSleepSummaryResponse)
+    }
+
+    /** The canonical view hides a summary where a better-ranked or newer one overlaps it. See V38. */
     fun listCanonicalSleepSummaries(filters: ReadFilters): List<SleepSummaryResponse> {
         val where =
             timestampConditions(

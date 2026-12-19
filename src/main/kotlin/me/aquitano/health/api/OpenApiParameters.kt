@@ -239,6 +239,24 @@ internal fun Operation.Builder.dashboardQueryParameters() {
     )
 }
 
+internal fun Operation.Builder.morningBriefQueryParameters() {
+    parameters {
+        query("date") {
+            description = "Local wake date in YYYY-MM-DD format or `today`. Defaults to today."
+            schema = stringSchema(example = ExampleDate)
+        }
+        query("provider") {
+            description = "Source provider filter."
+            schema = stringSchema(example = WITHINGS_PROVIDER_CODE)
+        }
+        query("providerInstanceId") {
+            description = "Source account filter."
+            schema = stringSchema(example = ExampleProviderInstanceId)
+        }
+    }
+    timezoneParameter("Time zone that defines the local wake date. Defaults to UTC.", default = "UTC")
+}
+
 internal fun Operation.Builder.healthDayQueryParameters() {
     parameters {
         query("date") {

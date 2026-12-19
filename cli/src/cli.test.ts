@@ -46,6 +46,7 @@ const server = Bun.serve({
       case "/api/v2/moved":
         return Response.redirect("/api/v2/redirect-target", 302);
       case "/api/v2/health/day":
+      case "/api/v2/health/brief":
         return Response.json({ date: "2026-11-10", steps: { steps: 1 } });
       case "/api/v2/gateway":
         return Response.json({ message: "Service unavailable" }, { status: 503 });
@@ -134,6 +135,9 @@ test("shortcuts attach sources and keep latest compatible with the server", asyn
   expect(seen.at(-1)?.search).toBe("?latest=FALSE&latest=TRUE&includeSource=true&order=desc&limit=10");
   await cli("day", "2026-03-29", "timezone=Europe/Berlin");
   expect(seen.at(-1)?.searchParams.get("date")).toBe("2026-03-29");
+  expect((await cli("brief", "2026-03-29", "timezone=Europe/Berlin")).exitCode).toBe(0);
+  expect(seen.at(-1)?.pathname).toBe("/api/v2/health/brief");
+  expect(Object.fromEntries(seen.at(-1)!.searchParams)).toEqual({ date: "2026-03-29", timezone: "Europe/Berlin" });
   await cli("data-points");
   expect(seen.at(-1)?.pathname).toBe("/api/v2/data-points/catalog");
   await cli("lifts", "bench press");

@@ -11,6 +11,16 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.*
 
 class SleepRepository : BaseMetricReadRepository() {
+    internal fun sessionsByWakeTime(filters: ReadFilters): List<SleepSessionRow> {
+        val table = SleepSessionsTable
+        val where = timestampConditions(filters, table.sourceInstanceId, table.endAt) ?: return emptyList()
+        return table
+            .selectAll()
+            .where(where)
+            .orderBy(table.id)
+            .map(::toSleepSessionRow)
+    }
+
     /**
      * Sleep nights are not stored: a night is the canonical sleep session labelled with the
      * local date it ended on, so the label is computed in the requested timezone at read time
