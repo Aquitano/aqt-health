@@ -102,19 +102,24 @@ private data class Readings(
         date: LocalDate,
         zone: ZoneId,
     ): BriefSleep {
-        val sessions =
-            distinctSessions(sessions())
+        fun nights(rows: List<Session>) =
+            distinctSessions(rows)
                 .groupBy { LocalDate.ofInstant(it.span.end, zone) }
                 .filterKeys { it in start..date }
+
+        val rows = sessions()
+        val sessions = nights(rows)
         val today = sessions[date].orEmpty()
         val main = today.firstOrNull()
         val previous =
             if (main?.asleep == null) {
                 emptyList()
             } else {
-                sessions.filterKeys { it < date }.values.mapNotNull { day ->
+                val sameSource = rows.filter { it.span.source == main.span.source }
+                val history = if (sameSource.size == rows.size) sessions else nights(sameSource)
+                history.filterKeys { it < date }.values.mapNotNull { day ->
                     val prior = day.first()
-                    prior.asleep?.takeIf { prior.span.source == main.span.source && prior.basis == main.basis }
+                    prior.asleep?.takeIf { prior.basis == main.basis }
                 }
             }
         val average = previous.takeIf { it.isNotEmpty() }?.average()?.roundToLong()
@@ -183,10 +188,17 @@ private class Session(
     }
 
     fun withSummaryFrom(other: Session): Session {
-        if (summary != null || other.summary == null || span.source != other.span.source || other.inconsistent) return this
+        val candidate = other.summary ?: return this
+        if (span.source != other.span.source || other.inconsistent || inconsistent) return this
         val overlap = Duration.between(maxOf(span.start, other.span.start), minOf(span.end, other.span.end)).seconds
         if (overlap * 2 <= duration) return this
-        return Session(span, other.summary, stages)
+        val merged =
+            summary?.copy(
+                totalSleepSeconds = summary.totalSleepSeconds ?: candidate.totalSleepSeconds,
+                timeInBedSeconds = summary.timeInBedSeconds ?: candidate.timeInBedSeconds,
+                overnightHrvRmssdMs = summary.overnightHrvRmssdMs ?: candidate.overnightHrvRmssdMs,
+            ) ?: candidate
+        return if (merged == summary) this else Session(span, merged, stages)
     }
 
     fun response() =
@@ -212,7 +224,7 @@ private fun distinctSessions(rows: List<Session>): List<Session> {
     for (row in rows.sortedWith(preference)) {
         val (start, end) = row.span
         val previous = retained.floorEntry(start)?.value?.takeIf { it.span.end > start }
-        val next = retained.ceilingEntry(start)?.value?.takeIf { it.span.start < end }
+        val next = retained.higherEntry(start)?.value?.takeIf { it.span.start < end }
         if (previous == null && next == null) {
             retained[start] = row
         } else if (row.summary != null) {

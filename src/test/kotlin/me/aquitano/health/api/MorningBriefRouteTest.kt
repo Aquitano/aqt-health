@@ -32,6 +32,7 @@ class MorningBriefRouteTest : PostgresIntegrationTest() {
             ingest(
                 "other",
                 """
+                {"type":"sleep_summary","startAt":"2026-03-22T22:00:00Z","endAt":"2026-03-23T06:35:00Z","totalSleepSeconds":26500},
                 {"type":"sleep_summary","startAt":"2026-03-27T22:00:00Z","endAt":"2026-03-28T05:30:00Z","totalSleepSeconds":21000},
                 {"type":"daily_metric","date":"2026-03-28","metricType":"nightly_hrv_rmssd","value":50},
                 {"type":"daily_metric","date":"2026-03-29","metricType":"nightly_hrv_rmssd","value":55}
@@ -63,9 +64,11 @@ class MorningBriefRouteTest : PostgresIntegrationTest() {
             ingest(
                 "watch",
                 """
+                {"type":"sleep_session","startAt":"2026-03-28T22:00:00Z","endAt":"2026-03-29T06:05:00Z"},
                 {"type":"sleep_summary","startAt":"2026-03-28T22:00:00Z","endAt":"2026-03-29T06:00:00Z","totalSleepSeconds":25200},
                 {"type":"sleep_session","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:05:00Z"},
-                {"type":"sleep_summary","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:00:00Z","totalSleepSeconds":27000,"overnightHrvRmssd":42},
+                {"type":"sleep_summary","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:05:00Z","totalSleepSeconds":27000},
+                {"type":"sleep_summary","startAt":"2026-03-29T22:00:00Z","endAt":"2026-03-30T06:00:00Z","totalSleepSeconds":26400,"overnightHrvRmssd":42},
                 {"type":"sleep_summary","startAt":"2026-03-30T05:59:00Z","endAt":"2026-03-30T06:19:00Z","totalSleepSeconds":1200}
                 """.trimIndent(),
             )
