@@ -306,6 +306,19 @@ Workouts include ordered exercises and sets, template and superset IDs, notes, r
 
 Each source reports its own sessions. The same workout can appear in both Hevy and a phone backup. Use `workouts provider=hevy` or `lifts provider=hevy` to count just the Hevy sessions.
 
+## Exercise progress
+
+```bash
+aqt-health progress "bench press"
+aqt-health progress exerciseTemplateId=79D0BB3A provider=hevy limit=6
+```
+
+`GET /api/v2/workouts/progress` looks at the latest 12 matching workouts by default. Use `limit` from 1 to 50. A name matches part of the exercise title. Use the template ID from `lifts` to follow one variant through a rename. The API accepts the same date and source filters as `workouts/exercises`. Each source has its own history. The CLI includes source names.
+
+Each history lists sessions newest first. Only the matching exercises appear. `workingVolumeKg` sums weight times reps when every working set has both measurements. Warmups and assisted sets with negative weights are separate. A missing measurement leaves volume unknown. Notes and workout details stay out of this response.
+
+Between consecutive sessions, `repDelta` compares the most reps at the same weight. `weightDeltaKg` compares the heaviest weight at the same reps. Both use the same set type and RPE. Two sets with no RPE can match with `effortRecorded=false`. A pair with no comparable sets has an empty `changes` list. Use `hasMoreWorkouts` to tell when the selected range contains older sessions.
+
 ## Google Health provider
 
 The server requests [all available sources](https://developers.google.com/health/filters) and keeps the response pages in the ingestion log. It uses Google's generated v4 client for reconciled measurements and daily roll-ups. It also reads list-only records, account data and [v4beta data types](https://developers.google.com/health/data-types) over HTTP.
