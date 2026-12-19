@@ -93,7 +93,9 @@ class AgentKeyRouteTest : PostgresIntegrationTest() {
                 assertEquals(HttpStatusCode.Forbidden, result.status, "$method $path")
                 assertEquals("owner_key_required", result.errorCode())
             }
-            assertEquals(HttpStatusCode.OK, client.get("/api/v2/metrics") { bearerAuth(token) }.status)
+            for (path in listOf("/api/v2/metrics", "/api/v2/health/brief", "/api/v2/workouts/progress")) {
+                assertEquals(HttpStatusCode.OK, client.get(path) { bearerAuth(token) }.status, path)
+            }
         }
 
     @Test

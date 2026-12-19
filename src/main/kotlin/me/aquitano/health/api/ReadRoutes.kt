@@ -68,7 +68,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/workouts/progress") {
         call.respondRead { params -> details.progress(params) }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getExerciseProgress"
         tag("Read")
         summary = "Compare working sets for each exercise and source"
@@ -185,7 +185,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/health/brief") {
         call.respondRead { params -> morningBrief.get(params, clock.instant()) }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getMorningBrief"
         tag("Read")
         summary = "Compare sleep and recovery with the previous seven local dates"
