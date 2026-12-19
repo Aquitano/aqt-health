@@ -25,13 +25,18 @@ private class Recording(
             ?.takeIf(String::isNotEmpty)
     private val labelType = label.replace(' ', '_')
     val activity = type?.let { healthConnectTypes[it] ?: it } ?: labelType.takeIf { it in healthConnectTypes.values }
-    val title = label.takeUnless { it in genericTitles || labelType == activity || (source.provider == "google_health" && type != null) }
-    val exercises =
-        workout.exercises.mapNotNull { exercise ->
-            val sets = exercise.sets.filter { it.type != "segment" }
-            if (sets.isEmpty()) null else exercise.title.trim().lowercase() to sets
+
+    // Google generates localized display names for every exercise type except OTHER.
+    private val generatedTitle = source.provider == "google_health" && type != null && type != "other"
+    val title = label.takeUnless { generatedTitle || it in genericTitles || labelType == activity }
+    private val exercises = workout.exercises.map { it.title.trim().lowercase() to it.sets }
+    val exerciseNames = exercises.map { it.first }.distinct()
+    val setLog =
+        exercises.mapNotNull { (name, sets) ->
+            val logged = sets.filter { it.type != "segment" }
+            if (logged.isEmpty()) null else name to logged
         }
-    val loggedSets = exercises.flatMap { it.second }
+    val loggedSets = setLog.flatMap { it.second }
     val weightedSets = loggedSets.count { it.weightKg != null && it.reps != null }
     val repSets = loggedSets.count { it.reps != null }
 }
@@ -73,7 +78,8 @@ private fun selectRecords(group: List<Recording>): List<Selection> {
             activities.size > 1 ||
             (activities.any { it !in liftingTypes } && group.any { it.activity == null && it.loggedSets.isNotEmpty() }) ||
             group.mapNotNull { it.title }.distinct().size > 1 ||
-            group.filter { it.exercises.isNotEmpty() }.distinctBy { it.exercises }.size > 1
+            group.filter { it.exerciseNames.isNotEmpty() }.distinctBy { it.exerciseNames }.size > 1 ||
+            group.filter { it.setLog.isNotEmpty() }.distinctBy { it.setLog }.size > 1
     if (conflicts) return group.map { Selection(it) }
     val ordered = group.sortedWith(preference)
     return listOf(Selection(ordered.first(), ordered.drop(1).map { it.source }))

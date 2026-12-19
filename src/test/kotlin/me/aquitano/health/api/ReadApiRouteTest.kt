@@ -107,6 +107,8 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
                 mapOf(
                     "google_health" to
                         """
+                        {"type":"workout","providerRecordId":"custom","title":"Dance","activityType":"OTHER",
+                         "startAt":"2026-04-19T18:00:00Z","endAt":"2026-04-19T19:00:00Z"},
                         {"type":"workout","providerRecordId":"run","title":"Running","activityType":"RUNNING",
                          "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z"},
                         {"type":"workout","providerRecordId":"ride","title":"Biking","activityType":"BIKING",
@@ -116,6 +118,8 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
                         """.trimIndent(),
                     "hevy" to
                         """
+                        {"type":"workout","providerRecordId":"custom","title":"Boxing","activityType":"OTHER",
+                         "startAt":"2026-04-19T18:00:00Z","endAt":"2026-04-19T19:00:00Z"},
                         {"type":"workout","providerRecordId":"bench","title":"Bench Press",
                          "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z",
                          "exercises":[{"title":"Bench Press","sets":[{"type":"normal","weightKg":70,"reps":8}]}]},
@@ -148,29 +152,33 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             }
             val day = authorizedGet("/api/v2/health/day?date=2026-04-19&modules=workouts").jsonBody()
             val workouts = day.getValue("workouts").jsonArray
-            assertEquals(7, workouts.size)
+            assertEquals(9, workouts.size)
             assertFalse("possibleDuplicate" in workouts.first().jsonObject)
-            assertEquals(6, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
+            assertEquals(8, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
         }
 
     @Test
-    fun dayKeepsDifferentSetsForTheSameExercisesSeparate() =
+    fun dayKeepsConflictingSetLogsAndDifferentNamedSegmentsSeparate() =
         testApplication {
             configureTestApplication()
             val eight = """{"type":"normal","reps":8}"""
             val ten = """{"type":"normal","reps":10}"""
             val twelve = """{"type":"normal","reps":12}"""
-            for ((provider, bench, squat) in listOf(Triple("hevy", "$eight,$ten", twelve), Triple("phone", eight, "$ten,$twelve"))) {
+            for ((account, bench, squat) in listOf(Triple("watch", "$eight,$ten", twelve), Triple("phone", eight, "$ten,$twelve"))) {
+                val segment = if (account == "watch") "Bench press" else "Squat"
                 val result =
                     client.post("/api/v2/ingestion/batches") {
                         authorized()
                         contentType(ContentType.Application.Json)
                         setBody(
                             """
-                            {"provider":"$provider","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                            {"provider":"health_connect","providerInstanceId":"$account","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
                              "records":[{"type":"workout","providerRecordId":"gym","title":"Gym",
                                "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z",
-                               "exercises":[{"title":"Bench","sets":[$bench]},{"title":"Squat","sets":[$squat]}]}]}
+                               "exercises":[{"title":"Bench","sets":[$bench]},{"title":"Squat","sets":[$squat]}]},
+                              {"type":"workout","providerRecordId":"second","title":"Exercise session","activityType":"health-connect:55",
+                               "startAt":"2026-04-19T15:00:00Z","endAt":"2026-04-19T16:00:00Z",
+                               "exercises":[{"title":"$segment","sets":[{"type":"segment","reps":8}]}]}]}
                             """.trimIndent(),
                         )
                     }
@@ -178,7 +186,7 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             }
             val day = authorizedGet("/api/v2/health/day?date=2026-04-19&modules=workouts").jsonBody()
             val workouts = day.getValue("workouts").jsonArray
-            assertEquals(2, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
+            assertEquals(4, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
         }
 
     @Test
