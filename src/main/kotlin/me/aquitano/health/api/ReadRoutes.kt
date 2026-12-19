@@ -334,7 +334,9 @@ internal fun Route.readRoutes() {
         tag("Read")
         summary = "Get dashboard trends"
         description =
-            "Returns trend comparisons for steps, heart rate, sleep, and weight over a configurable period compared to the preceding period."
+            "Compares two local date ranges. Coverage lists observed dates as a count, sources and the latest observation " +
+            "(bucket end for steps). Missing values are omitted. Percentages require two ended periods with data on " +
+            "every date and a nonzero baseline. Weight compares the latest two measurements."
         parameters {
             val periodDays = QueryParamSpecs.periodDays
             query(periodDays.name) {
