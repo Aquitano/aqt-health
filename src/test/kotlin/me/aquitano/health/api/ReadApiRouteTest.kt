@@ -44,12 +44,151 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             val day = "/api/v2/health/day?date=2026-04-20&timezone=Europe/Berlin&modules=workouts"
             val all = authorizedGet(day).jsonBody()
             val fromPhone = authorizedGet("$day&provider=health-connect").jsonBody()
-            assertEquals(3, all.getValue("workouts").jsonArray.size)
+            val separate = all.getValue("workouts").jsonArray
+            assertEquals(3, separate.size)
+            assertEquals(3, separate.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
+            assertFalse("durationSeconds" in all.getValue("workoutSummary").jsonObject)
             assertEquals(1, fromPhone.getValue("workouts").jsonArray.size)
             assertEquals(3, authorizedGet("/api/v2/workouts").items().size)
             assertEquals(1, authorizedGet("/api/v2/workouts?provider=google-health").items().size)
             val lift = authorizedGet("/api/v2/workouts/exercises?provider=health-connect").items().single().jsonObject
             assertEquals("Lift 1", lift.getValue("title").jsonPrimitive.content)
+        }
+
+    @Test
+    fun dayCountsOneWorkoutAndRetainsTheSetLogAndAllSources() =
+        testApplication {
+            configureTestApplication()
+            for (provider in listOf("google_health", "hevy", "health_connect")) {
+                val detail =
+                    when (provider) {
+                        "hevy" -> """"title":"Push","exercises":[{"title":"Bench Press (Barbell)","sets":[{"type":"normal","weightKg":70,"reps":8}]}]"""
+                        "google_health" -> """"title":"Gewichtheben","activityType":"WEIGHTLIFTING""""
+                        else -> """"title":"Exercise session","activityType":"health-connect:55","exercises":[{"title":"Weightlifting","sets":[{"type":"segment","reps":4},{"type":"segment","reps":4}]}]"""
+                    }
+                val result =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"$provider","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                             "records":[{"type":"workout","providerRecordId":"gym-$provider",
+                               "startAt":"2026-04-19T23:00:00Z","endAt":"2026-04-20T00:00:00Z",$detail}]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, result.status)
+            }
+
+            val query = "/api/v2/health/day?date=2026-04-20&timezone=Europe/Berlin&modules=workouts"
+            val day = authorizedGet("$query&includeSource=true").jsonBody()
+            val summary = day.getValue("workoutSummary").jsonObject
+            assertEquals(3, summary.getValue("recordCount").jsonPrimitive.int)
+            assertEquals(1, summary.getValue("workoutCount").jsonPrimitive.int)
+            assertEquals(3600, summary.getValue("durationSeconds").jsonPrimitive.int)
+            val sessions = day.getValue("workouts").jsonArray
+            val workout = sessions.single().jsonObject
+            assertEquals(8, workout.getValue("repCount").jsonPrimitive.int)
+            assertEquals(2, workout.getValue("alsoRecordedBy").jsonArray.size)
+            val source = workout.getValue("source").jsonObject
+            assertEquals("hevy", source.getValue("provider").jsonPrimitive.content)
+            val unlabelled = authorizedGet(query).jsonBody()
+            val withoutSources = unlabelled.getValue("workouts").jsonArray
+            assertEquals(1, withoutSources.size)
+            assertFalse("source" in withoutSources.single().jsonObject)
+            assertFalse("alsoRecordedBy" in withoutSources.single().jsonObject)
+            assertEquals(3, authorizedGet("/api/v2/workouts").items().size)
+        }
+
+    @Test
+    fun workoutMatchingChecksTheActivityBeforeComparingCustomTitles() =
+        testApplication {
+            configureTestApplication()
+            val records =
+                mapOf(
+                    "google_health" to
+                        """
+                        {"type":"workout","providerRecordId":"custom","title":"Gym","activityType":"OTHER",
+                         "startAt":"2026-04-19T18:00:00Z","endAt":"2026-04-19T19:00:00Z"},
+                        {"type":"workout","providerRecordId":"run","title":"Running","activityType":"RUNNING",
+                         "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z"},
+                        {"type":"workout","providerRecordId":"ride","title":"Biking","activityType":"BIKING",
+                         "startAt":"2026-04-19T11:00:00Z","endAt":"2026-04-19T12:00:00Z"},
+                        {"type":"workout","providerRecordId":"morning","title":"Running","activityType":"RUNNING",
+                         "startAt":"2026-04-19T09:00:00Z","endAt":"2026-04-19T10:00:00Z"}
+                        """.trimIndent(),
+                    "hevy" to
+                        """
+                        {"type":"workout","providerRecordId":"custom","title":"Boxing","activityType":"OTHER",
+                         "startAt":"2026-04-19T18:00:00Z","endAt":"2026-04-19T19:00:00Z"},
+                        {"type":"workout","providerRecordId":"bench","title":"Bench Press",
+                         "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z",
+                         "exercises":[{"title":"Bench Press","sets":[{"type":"normal","weightKg":70,"reps":8}]}]},
+                        {"type":"workout","providerRecordId":"strength","title":"Strength training",
+                         "startAt":"2026-04-19T16:00:00Z","endAt":"2026-04-19T17:00:00Z"}
+                        """.trimIndent(),
+                    "health_connect" to
+                        """
+                        {"type":"workout","providerRecordId":"cardio","title":"Exercise session","activityType":"health-connect:33",
+                         "startAt":"2026-04-19T16:00:00Z","endAt":"2026-04-19T17:00:00Z"},
+                        {"type":"workout","providerRecordId":"calisthenics","title":"Exercise session","activityType":"health-connect:8",
+                         "startAt":"2026-04-19T11:00:00Z","endAt":"2026-04-19T12:00:00Z"},
+                        {"type":"workout","providerRecordId":"morning","title":"Morning run","activityType":"health-connect:33",
+                         "startAt":"2026-04-19T09:00:00Z","endAt":"2026-04-19T10:00:00Z"}
+                        """.trimIndent(),
+                )
+            for ((provider, detail) in records) {
+                val result =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"$provider","providerInstanceId":"me","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                             "records":[$detail]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, result.status)
+            }
+            val day = authorizedGet("/api/v2/health/day?date=2026-04-19&modules=workouts").jsonBody()
+            val workouts = day.getValue("workouts").jsonArray
+            assertEquals(9, workouts.size)
+            assertFalse("possibleDuplicate" in workouts.first().jsonObject)
+            assertEquals(8, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
+        }
+
+    @Test
+    fun dayKeepsConflictingSetLogsAndDifferentNamedSegmentsSeparate() =
+        testApplication {
+            configureTestApplication()
+            val eight = """{"type":"normal","reps":8}"""
+            val ten = """{"type":"normal","reps":10}"""
+            val twelve = """{"type":"normal","reps":12}"""
+            for ((account, bench, squat) in listOf(Triple("watch", "$eight,$ten", twelve), Triple("phone", eight, "$ten,$twelve"))) {
+                val segment = if (account == "watch") "Bench press" else "Squat"
+                val result =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"health_connect","providerInstanceId":"$account","ingestedAt":"2026-04-20T10:00:00Z","sourcePayload":{},
+                             "records":[{"type":"workout","providerRecordId":"gym","title":"Gym",
+                               "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z",
+                               "exercises":[{"title":"Bench","sets":[$bench]},{"title":"Squat","sets":[$squat]}]},
+                              {"type":"workout","providerRecordId":"second","title":"Exercise session","activityType":"health-connect:55",
+                               "startAt":"2026-04-19T15:00:00Z","endAt":"2026-04-19T16:00:00Z",
+                               "exercises":[{"title":"$segment","sets":[{"type":"segment","reps":8}]}]}]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, result.status)
+            }
+            val day = authorizedGet("/api/v2/health/day?date=2026-04-19&modules=workouts").jsonBody()
+            val workouts = day.getValue("workouts").jsonArray
+            assertEquals(4, workouts.count { it.jsonObject["possibleDuplicate"] == JsonPrimitive(true) })
         }
 
     @Test
