@@ -9,9 +9,6 @@ import me.aquitano.health.infrastructure.database.tables.*
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.*
-import java.time.LocalDate
-import java.time.ZoneId
-import kotlin.math.roundToLong
 
 class SleepRepository : BaseMetricReadRepository() {
     /**
@@ -59,23 +56,19 @@ class SleepRepository : BaseMetricReadRepository() {
         return Triple(nights, stagesBySession, metadata)
     }
 
-    /** Average, over the nights in the range, of the summed duration of the sessions /sleep/nights returns for each night. */
-    fun avgNightlySleepSeconds(
-        fromDate: LocalDate,
-        toDate: LocalDate,
-        timezone: ZoneId,
-    ): Long? {
-        val nightDate = LocalDayOf(CanonicalSleepSessionsTable.endAt, timezone)
-        val nightTotal = SleepSessionsTable.durationSeconds.sum()
-        return CanonicalSleepSessionsTable
+    internal fun trendDays(filters: ReadFilters): List<TrendDay> {
+        val table = CanonicalSleepSessionsTable
+        val where = timestampConditions(filters, table.sourceInstanceId, table.endAt) ?: return emptyList()
+        val day = LocalDayOf(table.endAt, filters.timezone)
+        val total = SleepSessionsTable.durationSeconds.sum()
+        val latest = table.endAt.max()
+        val count = table.id.count()
+        return table
             .innerJoin(SleepSessionsTable)
-            .select(nightDate, nightTotal)
-            .where { (nightDate greaterEq fromDate) and (nightDate lessEq toDate) }
-            .groupBy(nightDate)
-            .mapNotNull { it[nightTotal] }
-            .takeIf { it.isNotEmpty() }
-            ?.average()
-            ?.roundToLong()
+            .select(day, table.sourceInstanceId, total, latest, count)
+            .where(where)
+            .groupBy(day, table.sourceInstanceId)
+            .map { TrendDay(it[day], it[table.sourceInstanceId], it[latest]!!.toInstant(), it[total]!!.toDouble(), it[count]) }
     }
 
     private fun toSleepStageRow(row: ResultRow): SleepStageRow =

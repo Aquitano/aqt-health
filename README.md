@@ -407,6 +407,10 @@ Read responses name each quantity the same way everywhere:
 - Fields of fixed-shape records name the statistic, the quantity and the unit, such as `avgHeartRateBpm` or `systolicMmhg`. Statistics are always `min`, `max` and `avg`, and a step total is always `steps`.
 - Trend blocks sit under the quantity's key, so their fields name the period, the statistic and the unit, such as `currentAvgBpm`.
 
+Use `aqt-health get dashboard/trends periodDays=7 toDate=2026-04-19 timezone=Europe/Berlin` to compare two local weeks. In each step, heart rate and sleep block, `currentCoverage` and `previousCoverage` report the observed days out of `periodDays`, sources, latest local date and latest timestamp. The observation count covers step bucket contributions, heart rate samples or sleep sessions. Steps use the end of the last recorded bucket. On dates without buckets, an explicit zero from a Health Connect backup counts as an observation at the start of its interval. Sleep uses the wake date and includes the full session duration. One observation counts as a day with data, even if the device recorded only part of that day.
+
+A missing period has no value. A recorded zero stays zero. The server omits `percentChange` unless both periods have ended, every date has data and the previous value is nonzero. Use yesterday as `toDate` for the latest finished period. Weight still compares the last two measurements through `toDate`.
+
 Ingestion records keep their own field names, because the log stores records in that format. A sleep summary is ingested with `hrAverageBpm` and read back as `avgHeartRateBpm`.
 
 ## Tests

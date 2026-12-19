@@ -12,6 +12,8 @@ import me.aquitano.health.test.configureTestApplication
 import me.aquitano.health.test.countRows
 import me.aquitano.health.test.execute
 import me.aquitano.health.test.jsonBody
+import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -229,7 +231,7 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             assertEquals(100, dashboard["steps"]!!.jsonObject["steps"]!!.jsonPrimitive.int)
             assertEquals(100, day["steps"]!!.jsonObject["steps"]!!.jsonPrimitive.int)
             assertEquals(100, trends["steps"]!!.jsonObject["currentSteps"]!!.jsonPrimitive.int)
-            assertEquals(0, trends["steps"]!!.jsonObject["previousSteps"]!!.jsonPrimitive.int)
+            assertFalse("previousSteps" in trends.getValue("steps").jsonObject)
         }
 
     @Test
@@ -1129,6 +1131,140 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             val utc = authorizedGet("/api/v2/dashboard/summary?fromDate=2026-04-20&toDate=2026-04-20").jsonBody()
             assertEquals(80.0, berlin["latestWeight"]!!.jsonObject["value"]!!.jsonPrimitive.double)
             assertFalse(utc.containsKey("latestWeight"))
+        }
+
+    @Test
+    fun trendsKeepMissingPeriodsDistinctFromMeasurements() =
+        testApplication {
+            configureTestApplication()
+            ingestCanonicalConflictBatches()
+            val first = authorizedGet("/api/v2/dashboard/trends?toDate=2026-04-19&periodDays=1").jsonBody()
+            val gap = authorizedGet("/api/v2/dashboard/trends?toDate=2026-04-20&periodDays=1").jsonBody()
+
+            for ((metric, field) in mapOf("steps" to "Steps", "heartRate" to "AvgBpm", "sleep" to "AvgSeconds")) {
+                val before = first.getValue(metric).jsonObject
+                val after = gap.getValue(metric).jsonObject
+                assertFalse("previous$field" in before)
+                assertFalse("current$field" in after)
+                assertFalse("percentChange" in before || "percentChange" in after)
+                assertEquals(before.getValue("current$field"), after.getValue("previous$field"))
+                val missing = after.getValue("currentCoverage").jsonObject
+                assertEquals(0, missing.getValue("observedDays").jsonPrimitive.int)
+                val recorded = after.getValue("previousCoverage").jsonObject
+                assertEquals(1, recorded.getValue("observedDays").jsonPrimitive.int)
+                assertEquals("2026-04-19", recorded.getValue("latestDate").jsonPrimitive.content)
+                assertEquals(1, recorded.getValue("sources").jsonArray.size)
+            }
+            assertFalse("avgDailySteps" in gap.getValue("steps").jsonObject)
+        }
+
+    @Test
+    fun aRecordedZeroCanEndAComparisonButCannotBeItsDenominator() =
+        testApplication {
+            configureTestApplication()
+            val response =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """
+                        {"provider":"health_connect","providerInstanceId":"watch","ingestedAt":"2026-04-21T10:00:00Z","sourcePayload":{},
+                         "records":[
+                           {"type":"step_interval","startAt":"2026-04-19T23:45:00Z","endAt":"2026-04-20T00:15:00Z","steps":1},
+                           {"type":"step_interval","startAt":"2026-04-21T09:00:00Z","endAt":"2026-04-21T09:15:00Z","steps":5}
+                         ]}
+                        """.trimIndent(),
+                    )
+                }
+            assertEquals(HttpStatusCode.Created, response.status)
+
+            suspend fun steps(
+                day: Int,
+                period: Int,
+            ) = authorizedGet("/api/v2/dashboard/trends?toDate=2026-04-$day&periodDays=$period").jsonBody().getValue("steps").jsonObject
+
+            val zero = steps(20, 1)
+            assertEquals(0, zero.getValue("currentSteps").jsonPrimitive.int)
+            assertEquals(-100.0, zero.getValue("percentChange").jsonPrimitive.double)
+            assertFalse("percentChange" in steps(21, 1))
+            val partial = steps(21, 2)
+            val previous = partial.getValue("previousCoverage").jsonObject
+            assertEquals(1, previous.getValue("observedDays").jsonPrimitive.int)
+            assertFalse("percentChange" in partial)
+        }
+
+    @Test
+    fun aBackupCorrectionToZeroClearsTheIntervalButKeepsTheDayObserved() =
+        testApplication {
+            configureTestApplication()
+
+            suspend fun upload(records: String) {
+                val response =
+                    client.post("/api/v2/ingestion/batches") {
+                        authorized()
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """
+                            {"provider":"health_connect","providerInstanceId":"phone","ingestedAt":"2026-04-21T10:00:00Z",
+                             "sourcePayload":{"format":"health_connect_export.db"},"records":[$records]}
+                            """.trimIndent(),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Created, response.status)
+            }
+
+            val at = """"startAt":"2026-04-20T09:00:00Z","endAt":"2026-04-20T09:15:00Z""""
+            upload(
+                """
+                {"type":"step_interval","startAt":"2026-04-19T09:00:00Z","endAt":"2026-04-19T09:15:00Z","steps":5},
+                {"type":"data_point","dataType":"steps","providerRecordId":"steps:abc",$at,"data":{"count":7}},
+                {"type":"step_interval","providerRecordId":"steps:abc:metric",$at,"steps":7}
+                """.trimIndent(),
+            )
+            upload(
+                """
+                {"type":"data_point","dataType":"steps","providerRecordId":"steps:abc",$at,"data":{"count":0}},
+                {"type":"step_interval_deletion","providerRecordId":"steps:abc:metric","deletedAt":"2026-04-20T09:00:00Z"}
+                """.trimIndent(),
+            )
+            val trend =
+                authorizedGet("/api/v2/dashboard/trends?toDate=2026-04-20&periodDays=1")
+                    .jsonBody()
+                    .getValue("steps")
+                    .jsonObject
+            assertEquals(0, trend.getValue("currentSteps").jsonPrimitive.int)
+            val coverage = trend.getValue("currentCoverage").jsonObject
+            assertEquals(1, coverage.getValue("observedDays").jsonPrimitive.int)
+            assertEquals(-100.0, trend.getValue("percentChange").jsonPrimitive.double)
+        }
+
+    @Test
+    fun trendsSkipThePercentageWhileTodayIsStillUnderWay() =
+        testApplication {
+            configureTestApplication()
+            val today = LocalDate.now(ZoneOffset.UTC)
+            val yesterday = today.minusDays(1)
+            val response =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """
+                        {"provider":"health_connect","providerInstanceId":"watch","ingestedAt":"${today}T00:00:00Z","sourcePayload":{},
+                         "records":[
+                           {"type":"scalar","metricType":"heart_rate","measuredAt":"${yesterday}T00:00:00Z","value":60},
+                           {"type":"scalar","metricType":"heart_rate","measuredAt":"${today}T00:00:00Z","value":65}
+                         ]}
+                        """.trimIndent(),
+                    )
+                }
+            assertEquals(HttpStatusCode.Created, response.status)
+            val trend = authorizedGet("/api/v2/dashboard/trends?periodDays=1").jsonBody().getValue("heartRate").jsonObject
+            assertEquals(65.0, trend.getValue("currentAvgBpm").jsonPrimitive.double)
+            assertEquals(60.0, trend.getValue("previousAvgBpm").jsonPrimitive.double)
+            val coverage = trend.getValue("currentCoverage").jsonObject
+            assertFalse(coverage.getValue("periodEnded").jsonPrimitive.boolean)
+            assertFalse("percentChange" in trend)
         }
 
     @Test
