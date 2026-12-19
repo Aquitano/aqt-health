@@ -19,6 +19,12 @@ object SourceInstancesTable : IntIdTable("source_instances") {
     }
 }
 
+object AgentKeysTable : IntIdTable("agent_keys") {
+    val name = text("name").uniqueIndex()
+    val apiKeyHash = text("api_key_hash").uniqueIndex()
+    val createdAt = timestampWithTimeZone("created_at")
+}
+
 object ApiClientsTable : IntIdTable("api_clients") {
     val name = text("name").uniqueIndex()
     val apiKeyHash = text("api_key_hash").uniqueIndex()

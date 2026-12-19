@@ -31,6 +31,8 @@ const server = Bun.serve({
         return Response.json({ accounts: [] });
       case "/api/v2/providers/google-health/oauth/start":
         return Response.json({ authorizationUrl: "https://accounts.example.test" });
+      case "/api/v2/admin/agent-keys":
+      case "/api/v2/admin/agent-keys/42":
       case "/api/v2/providers/hevy/sync-jobs":
       case "/api/v2/providers/hevy/accounts/hevy-me/scheduled-sync":
         return Response.json({ method: request.method, payload: request.body && await request.json(), key: request.headers.get("idempotency-key") });
@@ -163,6 +165,15 @@ test("sync submits a typed idempotent job and schedule only writes with paramete
     .toMatchObject({ method: "PUT", payload: { enabled: true, cadenceMinutes: 60 } });
   expect((await cli("sync", "hevy/../other")).exitCode).toBe(2);
   expect((await cli("schedule", "hevy", "enabled=1")).exitCode).toBe(2);
+});
+
+test("agent keys are issued by name and revoked by ID", async () => {
+  expect((await cli("agent-key", "create", "sleep")).json).toMatchObject({ method: "POST", payload: { name: "sleep" } });
+  expect((await cli("agent-key", "list")).json).toMatchObject({ method: "GET" });
+  expect((await cli("agent-key", "revoke", "42")).json).toMatchObject({ method: "DELETE" });
+  expect(seen.at(-1)?.pathname).toBe("/api/v2/admin/agent-keys/42");
+  expect((await cli("agent-key", "revoke", "sleep")).exitCode).toBe(2);
+  expect((await cli("agent-key", "create", "sleep", "--all")).exitCode).toBe(2);
 });
 
 test("Health Connect keeps record IDs stable across imports and gives each upload a new retry key", async () => {

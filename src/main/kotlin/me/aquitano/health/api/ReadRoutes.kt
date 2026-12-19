@@ -42,8 +42,11 @@ internal fun Route.readRoutes() {
     val details by application.inject<RecordDetailsQueryService>()
 
     get("/api/v2/workouts") {
-        call.respondRead { params -> details.workouts(params) }
-    }.describe {
+        call.respondRead { params ->
+            val response = details.workouts(params)
+            if (call.isAgent) response.copy(items = response.items.map { it.forAgent() }) else response
+        }
+    }.allowAgentReads().describe {
         operationId = "listWorkouts"
         tag("Read")
         summary = "List workouts with exercises, sets, reps and weights"
@@ -54,7 +57,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/workouts/exercises") {
         call.respondRead { params -> details.exerciseSummaries(params) }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "summarizeExercises"
         tag("Read")
         summary = "Summarize logged sets by exercise, template and source"
@@ -65,7 +68,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/workouts/progress") {
         call.respondRead { params -> details.progress(params) }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getExerciseProgress"
         tag("Read")
         summary = "Compare working sets for each exercise and source"
@@ -84,7 +87,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/data-points/catalog") {
         call.respondRead { details.catalog() }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listDataPointCoverage"
         tag("Read")
         summary = "List stored data point types, sources, counts and time ranges"
@@ -105,12 +108,12 @@ internal fun Route.readRoutes() {
                 schema = stringSchema(example = "nutrition-log")
             }
         }
-        errorResponses()
+        errorResponses(ownerOnly = true)
     }
 
     get("/api/v2/metrics") {
         call.respond<MetricTypeCatalogResponse>(scalarMetricQueryService.catalog())
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getMetricTypeCatalog"
         tag("Read")
         summary = "List readable scalar metric types"
@@ -122,7 +125,7 @@ internal fun Route.readRoutes() {
         call.respondRead { params ->
             scalarMetricQueryService.listAcrossTypes(params)
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listScalarSamplesAcrossTypes"
         tag("Read")
         summary = "List scalar samples across several metric types"
@@ -138,7 +141,7 @@ internal fun Route.readRoutes() {
                 params,
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listScalarSamples"
         tag("Read")
         summary = "List scalar samples for one metric type"
@@ -154,7 +157,7 @@ internal fun Route.readRoutes() {
                 params,
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "summarizeScalarSamples"
         tag("Read")
         summary = "Summarize scalar samples for one metric type"
@@ -171,7 +174,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "summarizeScalarSamplesDaily"
         tag("Read")
         summary = "Summarize scalar samples per calendar day"
@@ -182,7 +185,7 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/health/brief") {
         call.respondRead { params -> morningBrief.get(params, clock.instant()) }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getMorningBrief"
         tag("Read")
         summary = "Compare sleep and recovery with the previous seven local dates"
@@ -200,12 +203,10 @@ internal fun Route.readRoutes() {
     }
     get("/api/v2/health/day") {
         call.respondRead { params ->
-            healthDayQueryService.getHealthDay(
-                params,
-                clock.instant(),
-            )
+            val day = healthDayQueryService.getHealthDay(params, clock.instant())
+            if (call.isAgent) day.copy(workouts = day.workouts?.map { it.forAgent() }) else day
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getHealthDay"
         tag("Read")
         summary = "Get modular one-day health data"
@@ -232,7 +233,7 @@ internal fun Route.readRoutes() {
                 params,
             )
         }
-    }.describeReadOperation(
+    }.allowAgentReads().describeReadOperation(
         operationId = "listStepSamples",
         summary = "List step samples",
         descriptionText = "Returns canonical step samples filtered by timestamp range, source provider, provider instance, source metadata inclusion, item limit, and sort order. Use `latest=true` to return the latest matching sample only.",
@@ -244,7 +245,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describeDailyReadOperation(
+    }.allowAgentReads().describeDailyReadOperation(
         id = "listDailyStepSummaries",
         operationSummary = "List daily step summaries",
         operationDescription =
@@ -258,7 +259,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describeDailyReadOperation(
+    }.allowAgentReads().describeDailyReadOperation(
         id = "listActivitySummaries",
         operationSummary = "List activity summaries",
         operationDescription =
@@ -270,7 +271,7 @@ internal fun Route.readRoutes() {
         call.respondRead { params ->
             dailyMetricQueryService.listDailyMetrics(params, clock.instant())
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listDailyMetrics"
         tag("Read")
         summary = "List daily metrics"
@@ -287,7 +288,7 @@ internal fun Route.readRoutes() {
                 params,
             )
         }
-    }.describeReadOperation(
+    }.allowAgentReads().describeReadOperation(
         operationId = "listSleepSessions",
         summary = "List sleep sessions",
         descriptionText = "Returns sleep sessions with nested stages. Use `latest=true` to return the latest matching session only.",
@@ -299,7 +300,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listSleepNights"
         tag("Read")
         summary = "List sleep nights"
@@ -314,7 +315,7 @@ internal fun Route.readRoutes() {
                 params,
             )
         }
-    }.describeReadOperation(
+    }.allowAgentReads().describeReadOperation(
         operationId = "listSleepSummaries",
         summary = "List sleep summaries",
         descriptionText = "Returns aggregate sleep summary records such as sleep score, efficiency, latency, wakeups, WASO, and stage-duration totals. Use `latest=true` to return the latest matching summary only.",
@@ -323,7 +324,7 @@ internal fun Route.readRoutes() {
         call.respondRead { params ->
             cardiovascularQueryService.listBloodPressure(params)
         }
-    }.describeReadOperation(
+    }.allowAgentReads().describeReadOperation(
         operationId = "listBloodPressureMeasurements",
         summary = "List blood pressure measurements",
         descriptionText = "Returns paired systolic/diastolic blood-pressure measurements filtered by timestamp and source. Use `latest=true` to return the latest matching measurement only.",
@@ -336,7 +337,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getDashboardSummary"
         tag("Read")
         summary = "Get dashboard summary"
@@ -352,7 +353,7 @@ internal fun Route.readRoutes() {
                 clock.instant(),
             )
         }
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getDashboardTrends"
         tag("Read")
         summary = "Get dashboard trends"
@@ -384,3 +385,10 @@ internal fun Route.readRoutes() {
         errorResponses()
     }
 }
+
+private fun WorkoutResponse.forAgent(): WorkoutResponse =
+    copy(
+        notes = null,
+        details = null,
+        exercises = exercises.map { it.copy(notes = null) },
+    )

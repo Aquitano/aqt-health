@@ -29,7 +29,7 @@ internal fun Route.providerRoutes() {
 
     get("/api/v2/providers") {
         call.respond<ProviderCatalogResponse>(providerDiscoveryService.listProviders())
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listProviders"
         tag("Providers")
         summary = "List provider discovery metadata"
@@ -43,7 +43,7 @@ internal fun Route.providerRoutes() {
                 clock.instant(),
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listProviderStatuses"
         tag("Providers")
         summary = "List provider authentication and account status"
@@ -58,7 +58,7 @@ internal fun Route.providerRoutes() {
                 code,
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getProvider"
         tag("Providers")
         summary = "Get provider discovery metadata"
@@ -74,7 +74,7 @@ internal fun Route.providerRoutes() {
                 clock.instant(),
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getProviderStatus"
         tag("Providers")
         summary = "Get provider authentication and account status"
@@ -91,7 +91,7 @@ internal fun Route.providerRoutes() {
                 clock.instant(),
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "listProviderAccounts"
         tag("Providers")
         summary = "List provider OAuth accounts"
@@ -110,7 +110,7 @@ internal fun Route.providerRoutes() {
                 clock.instant(),
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getProviderAccount"
         tag("Providers")
         summary = "Get provider OAuth account status"
@@ -128,7 +128,7 @@ internal fun Route.providerRoutes() {
                 providerInstanceId = providerInstanceId,
             ),
         )
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getScheduledProviderSync"
         tag("Providers")
         summary = "Get scheduled provider sync configuration"
@@ -158,7 +158,7 @@ internal fun Route.providerRoutes() {
         jsonRequest<ScheduledSyncConfigUpdateRequest>(
             "Scheduled sync configuration fields to update.",
         )
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
     post("/api/v2/providers/{providerCode}/accounts/{providerInstanceId}/scheduled-sync/run") {
         val code = call.providerCode()
@@ -177,7 +177,7 @@ internal fun Route.providerRoutes() {
         description =
             "Executes the configured scheduled sync for one provider account right away using the stored data types and checkpoints. Returns 409 when scheduled sync is not configured or a run is already in progress."
         providerCodePath()
-        errorResponses(notFound = true, conflict = true, upstream = true)
+        errorResponses(ownerOnly = true, notFound = true, conflict = true, upstream = true)
     }
     post("/api/v2/providers/{providerCode}/accounts/{providerInstanceId}/disconnect") {
         val code = call.providerCode()
@@ -196,7 +196,7 @@ internal fun Route.providerRoutes() {
         description =
             "Clears locally stored OAuth token material and marks the provider account disconnected. This does not revoke tokens upstream."
         providerCodePath()
-        errorResponses(notFound = true, conflict = true)
+        errorResponses(ownerOnly = true, notFound = true, conflict = true)
     }
     post("/api/v2/providers/{providerCode}/accounts/{providerInstanceId}/reconnect") {
         val code = call.providerCode()
@@ -215,7 +215,7 @@ internal fun Route.providerRoutes() {
         description =
             "Validates an existing local provider account and starts the provider OAuth flow again for re-consent."
         providerCodePath()
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
     get("/api/v2/providers/{providerCode}/oauth/start") {
         val code = call.providerCode()
@@ -232,7 +232,7 @@ internal fun Route.providerRoutes() {
         description =
             "Creates provider OAuth state and returns the authorization URL clients should open to connect an account. The state expires at the returned `expiresAt` timestamp."
         providerCodePath()
-        errorResponses(notFound = true)
+        errorResponses(ownerOnly = true, notFound = true)
     }
     post("/api/v2/providers/{providerCode}/sync-jobs") {
         val code = call.providerCode()
@@ -264,7 +264,7 @@ internal fun Route.providerRoutes() {
                     schema = buildSchema(typeOf<ProviderSyncJobStartResponse>())
                 }
             }
-            commonErrors(notFound = true, conflict = true)
+            commonErrors(ownerOnly = true, notFound = true, conflict = true)
             defaultError()
         }
     }
@@ -274,7 +274,7 @@ internal fun Route.providerRoutes() {
             providerSyncJobService.latest(code)
                 ?: throw NotFoundException("Provider sync job not found")
         call.respond(HttpStatusCode.OK, job)
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getLatestProviderSyncJob"
         tag("Providers")
         summary = "Get latest provider sync job"
@@ -286,7 +286,7 @@ internal fun Route.providerRoutes() {
         val code = call.providerCode()
         val jobId = call.requiredPathParam("jobId")
         call.respond(HttpStatusCode.OK, providerSyncJobService.get(code, jobId))
-    }.describe {
+    }.allowAgentReads().describe {
         operationId = "getProviderSyncJob"
         tag("Providers")
         summary = "Get provider sync job progress"

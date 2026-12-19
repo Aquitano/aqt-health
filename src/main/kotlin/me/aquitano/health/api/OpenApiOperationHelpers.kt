@@ -32,6 +32,7 @@ internal inline fun <reified T : Any> Operation.Builder.jsonRequest(
 
 internal fun Operation.Builder.errorResponses(
     unauthorized: Boolean = true,
+    ownerOnly: Boolean = false,
     validation: Boolean = true,
     notFound: Boolean = false,
     conflict: Boolean = false,
@@ -40,6 +41,7 @@ internal fun Operation.Builder.errorResponses(
     responses {
         commonErrors(
             unauthorized = unauthorized,
+            ownerOnly = ownerOnly,
             validation = validation,
             notFound = notFound,
             conflict = conflict,
@@ -64,6 +66,7 @@ internal fun Responses.Builder.defaultError() {
 
 internal fun Responses.Builder.commonErrors(
     unauthorized: Boolean = true,
+    ownerOnly: Boolean = false,
     validation: Boolean = true,
     notFound: Boolean = false,
     conflict: Boolean = false,
@@ -86,6 +89,12 @@ internal fun Responses.Builder.commonErrors(
                 schema = buildSchema(typeOf<ErrorResponse>())
                 example("unauthorized", unauthorizedErrorExample())
             }
+        }
+    }
+    if (ownerOnly) {
+        HttpStatusCode.Forbidden {
+            description = "This operation requires an owner key"
+            content { schema = buildSchema(typeOf<ErrorResponse>()) }
         }
     }
     if (notFound) {
