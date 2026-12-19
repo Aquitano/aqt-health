@@ -6,11 +6,37 @@ import me.aquitano.health.application.metric.common.repository.BaseMetricReadRep
 import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.domain.DailyMetricRegistry
 import me.aquitano.health.infrastructure.database.tables.CanonicalDailyMetricValuesView
+import me.aquitano.health.infrastructure.database.tables.DailyMetricValuesTable
+import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.selectAll
 
 class DailyMetricReadRepository : BaseMetricReadRepository() {
+    internal fun listBySource(
+        filters: ReadFilters,
+        metricTypes: Set<String>,
+    ): List<DailyMetricResponse> {
+        val table = DailyMetricValuesTable
+        val where = dateConditions(filters, table.sourceInstanceId, table.date) ?: return emptyList()
+        return table
+            .selectAll()
+            .where(where and (table.metricType inList metricTypes))
+            .orderBy(table.id to SortOrder.DESC)
+            .distinctBy { Triple(it[table.date], it[table.metricType], it[table.sourceInstanceId]) }
+            .mapWithSource(table.sourceInstanceId, filters.includeSource) { row, source ->
+                val type = row[table.metricType]
+                DailyMetricResponse(
+                    id = row[table.id].value,
+                    date = row[table.date].toString(),
+                    metricType = type,
+                    value = row[table.value],
+                    unit = DailyMetricRegistry.find(type)?.unit.orEmpty(),
+                    source = source,
+                )
+            }
+    }
+
     fun listCanonical(
         filters: ReadFilters,
         metricTypes: Set<String>,

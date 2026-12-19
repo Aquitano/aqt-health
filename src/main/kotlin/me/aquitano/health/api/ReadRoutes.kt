@@ -9,6 +9,7 @@ import io.ktor.server.routing.*
 import io.ktor.server.routing.openapi.*
 import me.aquitano.health.api.dto.*
 import me.aquitano.health.application.HealthDayQueryService
+import me.aquitano.health.application.MorningBriefQueryService
 import me.aquitano.health.application.SleepSummaryReadService
 import me.aquitano.health.application.TrendQueryService
 import me.aquitano.health.application.metric.activity.ActivityQueryService
@@ -29,6 +30,7 @@ internal fun Route.readRoutes() {
     val clock by application.inject<Clock>()
     val scalarMetricQueryService by application.inject<ScalarMetricQueryService>()
     val healthDayQueryService by application.inject<HealthDayQueryService>()
+    val morningBrief by application.inject<MorningBriefQueryService>()
     val stepQueryService by application.inject<StepQueryService>()
     val activityQueryService by application.inject<ActivityQueryService>()
     val dailyMetricQueryService by application.inject<DailyMetricQueryService>()
@@ -62,6 +64,25 @@ internal fun Route.readRoutes() {
         description =
             "Returns workout, set and rep counts, heaviest logged weight and total volume. Includes warmups. Negative assistance weights count toward sets and reps only."
         exerciseQueryParameters(summary = true)
+        errorResponses()
+    }
+    get("/api/v2/workouts/progress") {
+        call.respondRead { params -> details.progress(params) }
+    }.describe {
+        operationId = "getExerciseProgress"
+        tag("Read")
+        summary = "Compare working sets for each exercise and source"
+        description =
+            "Groups the most recent matching workouts by source and exercise template, or by title when no template exists. " +
+            "Compares best reps at the same weight and best weight at the same reps for like set types and reported effort. " +
+            "Warmups and assisted sets are separate. Notes and unrelated exercises are omitted."
+        progressQueryParameters()
+        responses {
+            HttpStatusCode.OK {
+                description = "Progress by exercise"
+                content { schema = buildSchema(typeOf<ExerciseProgressResponse>()) }
+            }
+        }
         errorResponses()
     }
     get("/api/v2/data-points/catalog") {
@@ -162,6 +183,24 @@ internal fun Route.readRoutes() {
         scalarDailySummaryQueryParameters()
         errorResponses(notFound = true)
     }
+    get("/api/v2/health/brief") {
+        call.respondRead { params -> morningBrief.get(params, clock.instant()) }
+    }.describe {
+        operationId = "getMorningBrief"
+        tag("Read")
+        summary = "Compare sleep and recovery with the previous seven local dates"
+        description =
+            "Groups sleep by local wake date. Shows the main session, other sessions and optional daily readings. " +
+            "Only compares observations from the same source and measurement method. Intervals alone do not measure time asleep."
+        morningBriefQueryParameters()
+        responses {
+            HttpStatusCode.OK {
+                description = "Morning brief"
+                content { schema = buildSchema(typeOf<MorningBriefResponse>()) }
+            }
+        }
+        errorResponses()
+    }
     get("/api/v2/health/day") {
         call.respondRead { params ->
             val day = healthDayQueryService.getHealthDay(params, clock.instant())
@@ -172,7 +211,10 @@ internal fun Route.readRoutes() {
         tag("Read")
         summary = "Get modular one-day health data"
         description =
-            "Returns only the requested one-day health modules for a local day. The `timezone` parameter defines the local-day UTC boundaries. Normalized data is merged across providers by default; provider and providerInstanceId narrow the source set, and includeSource attaches provider metadata to point-level objects where available."
+            "Returns the requested modules for one day in `timezone`. Use provider and providerInstanceId to filter sources, " +
+            "and includeSource for provider metadata. Workouts count matching cross-source copies with identical times once. " +
+            "Uncertain overlaps remain separate " +
+            "and carry possibleDuplicate. The workout summary omits duration for ambiguous days. Use /workouts for all originals."
         healthDayQueryParameters()
         responses {
             HttpStatusCode.OK {
@@ -316,7 +358,9 @@ internal fun Route.readRoutes() {
         tag("Read")
         summary = "Get dashboard trends"
         description =
-            "Returns trend comparisons for steps, heart rate, sleep, and weight over a configurable period compared to the preceding period."
+            "Compares two local date ranges. Coverage lists observed dates as a count, sources and the latest observation " +
+            "(bucket end for steps). Missing values are omitted. Percentages require two ended periods with data on " +
+            "every date and a nonzero baseline. Weight compares the latest two measurements."
         parameters {
             val periodDays = QueryParamSpecs.periodDays
             query(periodDays.name) {

@@ -118,6 +118,11 @@ internal fun Operation.Builder.exerciseQueryParameters(summary: Boolean) {
     }
 }
 
+internal fun Operation.Builder.progressQueryParameters() {
+    exerciseQueryParameters(summary = true)
+    limitParameter(QueryParamSpecs.progressLimit, "Maximum number of matching workouts, newest first. Defaults to 12.", 6)
+}
+
 internal fun Operation.Builder.scalarSummaryQueryParameters() {
     metricTypePathParameter()
     instantRangeParameters(
@@ -232,6 +237,24 @@ internal fun Operation.Builder.dashboardQueryParameters() {
         includeSourceDescription =
             "Include source provider metadata for nested latest items. Defaults to false.",
     )
+}
+
+internal fun Operation.Builder.morningBriefQueryParameters() {
+    parameters {
+        query("date") {
+            description = "Local wake date in YYYY-MM-DD format or `today`. Defaults to today."
+            schema = stringSchema(example = ExampleDate)
+        }
+        query("provider") {
+            description = "Source provider filter."
+            schema = stringSchema(example = WITHINGS_PROVIDER_CODE)
+        }
+        query("providerInstanceId") {
+            description = "Source account filter."
+            schema = stringSchema(example = ExampleProviderInstanceId)
+        }
+    }
+    timezoneParameter("Time zone that defines the local wake date. Defaults to UTC.", default = "UTC")
 }
 
 internal fun Operation.Builder.healthDayQueryParameters() {

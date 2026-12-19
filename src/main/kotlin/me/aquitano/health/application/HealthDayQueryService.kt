@@ -6,7 +6,7 @@ import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.common.singleSource
 import me.aquitano.health.application.metric.common.toResponse
 import me.aquitano.health.application.metric.details.RecordDetailsRepository
-import me.aquitano.health.application.metric.details.toWorkout
+import me.aquitano.health.application.metric.details.withDayWorkouts
 import me.aquitano.health.application.metric.scalar.ScalarSampleReadRepository
 import me.aquitano.health.application.metric.scalar.toScalarResponse
 import me.aquitano.health.application.metric.sleep.repository.SleepRepository
@@ -68,25 +68,35 @@ class HealthDayQueryService(
                 includeSource = params.boolean("includeSource", default = false),
             )
 
-        return suspendDbTransaction(db = database) {
-            val empty =
-                HealthDayResponse(
-                    date = date.toString(),
-                    timezone = timezone.id,
-                    from = from.toString(),
-                    to = to.toString(),
-                    modules = modules,
-                )
-            modules.fold(empty) { response, module ->
-                when (module) {
-                    HealthDayModuleName.Steps -> response.copy(steps = steps(context))
-                    HealthDayModuleName.HeartRate -> response.copy(heartRate = heartRate(context))
-                    HealthDayModuleName.Weight -> response.copy(weight = weight(context))
-                    HealthDayModuleName.Sleep -> response.copy(sleep = sleep(context))
-                    HealthDayModuleName.Workouts -> response.copy(workouts = detailsRepository.workouts(context.filters()).map { it.toWorkout() })
-                }
+        val empty =
+            HealthDayResponse(
+                date = date.toString(),
+                timezone = timezone.id,
+                from = from.toString(),
+                to = to.toString(),
+                modules = modules,
+            )
+        val (day, workouts) =
+            suspendDbTransaction(db = database) {
+                val response =
+                    modules.fold(empty) { result, module ->
+                        when (module) {
+                            HealthDayModuleName.Steps -> result.copy(steps = steps(context))
+                            HealthDayModuleName.HeartRate -> result.copy(heartRate = heartRate(context))
+                            HealthDayModuleName.Weight -> result.copy(weight = weight(context))
+                            HealthDayModuleName.Sleep -> result.copy(sleep = sleep(context))
+                            HealthDayModuleName.Workouts -> result
+                        }
+                    }
+                val rows =
+                    if (HealthDayModuleName.Workouts in modules) {
+                        detailsRepository.workouts(context.filters().copy(includeSource = true))
+                    } else {
+                        null
+                    }
+                response to rows
             }
-        }
+        return if (workouts == null) day else day.withDayWorkouts(workouts, context.includeSource)
     }
 
     private fun parseModules(value: String): List<HealthDayModuleName> {

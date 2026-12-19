@@ -7,10 +7,12 @@ import me.aquitano.health.application.metric.common.repository.BaseMetricReadRep
 import me.aquitano.health.application.metric.common.repository.LocalDayOf
 import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.common.repository.TimeFilterMode
+import me.aquitano.health.application.metric.common.repository.TrendDay
 import me.aquitano.health.application.metric.steps.derived.CANONICAL_STEP_ALGORITHM_VERSION
 import me.aquitano.health.infrastructure.database.tables.CanonicalStepDayBucketContributionsTable
 import me.aquitano.health.infrastructure.database.tables.CanonicalStepSamplesTable
 import me.aquitano.health.infrastructure.database.tables.IngestionRecordsTable
+import me.aquitano.health.infrastructure.database.tables.RecordDetails
 import me.aquitano.health.infrastructure.database.tables.StepSamplesTable
 import me.aquitano.health.infrastructure.database.toDbTimestamp
 import org.jetbrains.exposed.v1.core.*
@@ -198,22 +200,41 @@ class CanonicalStepDerivationRepository : BaseMetricReadRepository() {
 
     private fun localDayOf(filters: ReadFilters) = LocalDayOf(CanonicalStepDayBucketContributionsTable.bucketStartAt, filters.timezone)
 
-    fun sumCanonicalStepDailySummaries(filters: ReadFilters): DashboardStepsSummaryRow {
+    internal fun trendDays(filters: ReadFilters): List<TrendDay> {
         val table = CanonicalStepDayBucketContributionsTable
-        val where =
-            localDayContributionConditions(filters)
-                ?: return DashboardStepsSummaryRow(steps = 0, dayCount = 0)
+        val where = localDayContributionConditions(filters) ?: return emptyList()
+        val day = localDayOf(filters)
         val total = table.value.sum()
-        val days = Count(localDayOf(filters), distinct = true)
-        val row =
+        val latest = table.bucketEndAt.max()
+        val count = table.id.count()
+        val days =
             table
-                .select(total, days)
+                .select(day, table.sourceInstanceId, total, latest, count)
                 .where(where and (table.algorithmVersion eq CANONICAL_STEP_ALGORITHM_VERSION))
-                .single()
-        return DashboardStepsSummaryRow(
-            steps = (row[total] ?: 0.0).roundToInt(),
-            dayCount = row[days].toInt(),
-        )
+                .groupBy(day, table.sourceInstanceId)
+                .map { TrendDay(it[day], it[table.sourceInstanceId], it[latest]!!.toInstant(), it[total]!!, it[count]) }
+        val covered = days.mapTo(mutableSetOf()) { it.date }
+        if (covered.size.toLong() == filters.toDate!!.toEpochDay() - filters.fromDate!!.toEpochDay() + 1) return days
+        return days + importedZeroDays(filters, covered)
+    }
+
+    // A zero in a Health Connect backup clears the old step interval. The current data point retains the observation.
+    private fun importedZeroDays(
+        filters: ReadFilters,
+        covered: Set<LocalDate>,
+    ): List<TrendDay> {
+        val table = RecordDetails
+        val where = timestampConditions(filters.copy(provider = "health_connect"), table.sourceInstanceId, table.startAt) ?: return emptyList()
+        val day = LocalDayOf(table.startAt, filters.timezone)
+        val steps = CustomFunction("jsonb_extract_path_text", TextColumnType(), IngestionRecordsTable.normalizedRecordJson, stringLiteral("data"), stringLiteral("count"))
+        val count = table.id.count()
+        val latest = table.startAt.max()
+        return table
+            .innerJoin(IngestionRecordsTable)
+            .select(day, table.sourceInstanceId, latest, count)
+            .where(where and (table.dataType eq "steps") and (day notInList covered) and (steps eq "0"))
+            .groupBy(day, table.sourceInstanceId)
+            .map { TrendDay(it[day], it[table.sourceInstanceId], it[latest]!!.toInstant(), 0.0, it[count]) }
     }
 
     fun listCanonicalStepDailySummaries(filters: ReadFilters): List<StepDailySummaryResponse> {

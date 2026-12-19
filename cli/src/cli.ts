@@ -12,8 +12,10 @@ const HELP = `aqt-health reads health data and manages syncs. Results are JSON.
 
 Read data
   aqt-health day [YYYY-MM-DD] [modules=steps,sleep,workouts] [timezone=Europe/Berlin]
+  aqt-health brief [YYYY-MM-DD]          Compare sleep and recovery with the prior week
   aqt-health workouts [exercise="bench press"] [latest=true] [provider=hevy]
   aqt-health lifts ["bench press"]        Summarize sets, reps, top weight and volume
+  aqt-health progress ["bench press"]     Compare working sets from recent sessions
   aqt-health data-points [type]          List available data, or read one type
   aqt-health status [provider]           Check connections and granted data types
   aqt-health sync-job <provider> [id]    Check a job (default latest)
@@ -47,7 +49,7 @@ Options
 Environment
   AQT_HEALTH_URL        API base URL (default ${DEFAULT_URL})
   AQT_HEALTH_API_KEY    API key for the server
-  AQT_HEALTH_TIMEZONE   Time zone for day (default local)
+  AQT_HEALTH_TIMEZONE   Time zone for day and brief (default local)
 
 Errors are JSON on stderr. Exit code 1 means a failed request or import, 2 means a usage error.
 `;
@@ -209,18 +211,22 @@ function parseCommand(argv: string[], env: Env): Result<Command> {
       path = arg;
       break;
     case "day":
-      path = "health/day";
+    case "brief":
+      path = `health/${name}`;
+      if (name === "brief" && all) return usageError("brief returns one day and does not take --all");
       if (arg?.includes("=")) pairs = rest;
       defaults.date = arg && !arg.includes("=") ? arg : "today";
       defaults.timezone = env.AQT_HEALTH_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-      defaults.includeSource = "true";
+      if (name === "day") defaults.includeSource = "true";
       break;
     case "workouts":
       path = "workouts";
       pairs = rest;
       break;
     case "lifts":
-      path = "workouts/exercises";
+    case "progress":
+      if (name === "progress" && all) return usageError("progress summarizes recent sessions. Use limit=... or narrow the date range.");
+      path = name === "progress" ? "workouts/progress" : "workouts/exercises";
       if (arg?.includes("=")) pairs = rest;
       else if (arg) defaults.exercise = arg;
       defaults.includeSource = "true";

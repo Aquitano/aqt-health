@@ -23,6 +23,7 @@ const server = Bun.serve({
     switch (url.pathname) {
       case "/api/v2/workouts":
       case "/api/v2/workouts/exercises":
+      case "/api/v2/workouts/progress":
       case "/api/v2/data-points":
       case "/api/v2/data-points/catalog":
         return Response.json({ items: [], meta: { count: 0 } });
@@ -47,6 +48,7 @@ const server = Bun.serve({
       case "/api/v2/moved":
         return Response.redirect("/api/v2/redirect-target", 302);
       case "/api/v2/health/day":
+      case "/api/v2/health/brief":
         return Response.json({ date: "2026-11-10", steps: { steps: 1 } });
       case "/api/v2/gateway":
         return Response.json({ message: "Service unavailable" }, { status: 503 });
@@ -135,10 +137,21 @@ test("shortcuts attach sources and keep latest compatible with the server", asyn
   expect(seen.at(-1)?.search).toBe("?latest=FALSE&latest=TRUE&includeSource=true&order=desc&limit=10");
   await cli("day", "2026-03-29", "timezone=Europe/Berlin");
   expect(seen.at(-1)?.searchParams.get("date")).toBe("2026-03-29");
+  expect((await cli("brief", "2026-03-29", "timezone=Europe/Berlin")).exitCode).toBe(0);
+  expect(seen.at(-1)?.pathname).toBe("/api/v2/health/brief");
+  expect(Object.fromEntries(seen.at(-1)!.searchParams)).toEqual({ date: "2026-03-29", timezone: "Europe/Berlin" });
   await cli("data-points");
   expect(seen.at(-1)?.pathname).toBe("/api/v2/data-points/catalog");
   await cli("lifts", "bench press");
   expect(seen.at(-1)?.searchParams.get("exercise")).toBe("bench press");
+});
+
+test("progress narrows exercise histories by name or template", async () => {
+  expect((await cli("progress", "bench press", "provider=hevy")).exitCode).toBe(0);
+  expect(seen.at(-1)?.pathname).toBe("/api/v2/workouts/progress");
+  expect(seen.at(-1)?.search).toBe("?provider=hevy&exercise=bench+press&includeSource=true");
+  await cli("progress", "exerciseTemplateId=bench", "limit=4");
+  expect(seen.at(-1)?.search).toBe("?exerciseTemplateId=bench&limit=4&includeSource=true");
 });
 
 test("sync submits a typed idempotent job and schedule only writes with parameters", async () => {
