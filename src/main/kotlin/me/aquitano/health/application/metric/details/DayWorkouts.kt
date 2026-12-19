@@ -27,8 +27,12 @@ private class Recording(
     val activity = type?.let { healthConnectTypes[it] ?: it } ?: labelType.takeIf { it in healthConnectTypes.values }
 
     // Google generates localized display names for every exercise type except OTHER.
-    private val generatedTitle = source.provider == "google_health" && type != null && type != "other"
-    val title = label.takeUnless { generatedTitle || it in genericTitles || labelType == activity }
+    val title =
+        when {
+            labelType == activity -> null
+            source.provider == "google_health" && type != null -> label.takeIf { type == "other" }
+            else -> label.takeUnless { it in genericTitles }
+        }
     private val exercises = workout.exercises.map { it.title.trim().lowercase() to it.sets }
     val exerciseNames = exercises.map { it.first }.distinct()
     val setLog =

@@ -107,7 +107,7 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
                 mapOf(
                     "google_health" to
                         """
-                        {"type":"workout","providerRecordId":"custom","title":"Dance","activityType":"OTHER",
+                        {"type":"workout","providerRecordId":"custom","title":"Gym","activityType":"OTHER",
                          "startAt":"2026-04-19T18:00:00Z","endAt":"2026-04-19T19:00:00Z"},
                         {"type":"workout","providerRecordId":"run","title":"Running","activityType":"RUNNING",
                          "startAt":"2026-04-19T13:00:00Z","endAt":"2026-04-19T14:00:00Z"},
