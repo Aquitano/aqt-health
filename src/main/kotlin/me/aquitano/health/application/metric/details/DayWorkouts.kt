@@ -34,12 +34,12 @@ private class Recording(
             else -> label.takeUnless { it in genericTitles }
         }
     private val exercises = workout.exercises.map { it.title.trim().lowercase() to it.sets }
-    val exerciseNames = exercises.map { it.first }.distinct()
     val setLog =
         exercises.mapNotNull { (name, sets) ->
             val logged = sets.filter { it.type != "segment" }
             if (logged.isEmpty()) null else name to logged
         }
+    val segmentNames = if (setLog.isEmpty()) exercises.map { it.first }.distinct() else emptyList()
     val loggedSets = setLog.flatMap { it.second }
     val weightedSets = loggedSets.count { it.weightKg != null && it.reps != null }
     val repSets = loggedSets.count { it.reps != null }
@@ -82,7 +82,7 @@ private fun selectRecords(group: List<Recording>): List<Selection> {
             activities.size > 1 ||
             (activities.any { it !in liftingTypes } && group.any { it.activity == null && it.loggedSets.isNotEmpty() }) ||
             group.mapNotNull { it.title }.distinct().size > 1 ||
-            group.filter { it.exerciseNames.isNotEmpty() }.distinctBy { it.exerciseNames }.size > 1 ||
+            group.filter { it.segmentNames.isNotEmpty() }.distinctBy { it.segmentNames }.size > 1 ||
             group.filter { it.setLog.isNotEmpty() }.distinctBy { it.setLog }.size > 1
     if (conflicts) return group.map { Selection(it) }
     val ordered = group.sortedWith(preference)

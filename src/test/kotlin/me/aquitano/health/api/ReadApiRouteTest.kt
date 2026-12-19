@@ -60,9 +60,9 @@ class ReadApiRouteTest : PostgresIntegrationTest() {
             for (provider in listOf("google_health", "hevy", "health_connect")) {
                 val detail =
                     when (provider) {
-                        "hevy" -> """"title":"Push","exercises":[{"title":"Push-up","sets":[{"type":"normal","reps":8}]}]"""
+                        "hevy" -> """"title":"Push","exercises":[{"title":"Bench Press (Barbell)","sets":[{"type":"normal","weightKg":70,"reps":8}]}]"""
                         "google_health" -> """"title":"Gewichtheben","activityType":"WEIGHTLIFTING""""
-                        else -> """"title":"Exercise session","activityType":"health-connect:55","exercises":[{"title":"Push-up","sets":[{"type":"segment","reps":4},{"type":"segment","reps":4}]}]"""
+                        else -> """"title":"Exercise session","activityType":"health-connect:55","exercises":[{"title":"Weightlifting","sets":[{"type":"segment","reps":4},{"type":"segment","reps":4}]}]"""
                     }
                 val result =
                     client.post("/api/v2/ingestion/batches") {
