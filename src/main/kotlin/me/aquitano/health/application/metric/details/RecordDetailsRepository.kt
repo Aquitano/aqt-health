@@ -62,9 +62,10 @@ class RecordDetailsRepository : BaseMetricReadRepository() {
         filters: ReadFilters,
         exercise: String? = null,
         templateId: String? = null,
+        requireExercise: Boolean = false,
     ): List<DetailRow> {
         val match =
-            if (exercise == null && templateId == null) {
+            if (!requireExercise && exercise == null && templateId == null) {
                 Op.TRUE
             } else {
                 val conditions = exerciseMatch(WorkoutExercises.title, WorkoutExercises.templateId, exercise, templateId)

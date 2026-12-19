@@ -118,6 +118,11 @@ internal fun Operation.Builder.exerciseQueryParameters(summary: Boolean) {
     }
 }
 
+internal fun Operation.Builder.progressQueryParameters() {
+    exerciseQueryParameters(summary = true)
+    limitParameter(QueryParamSpecs.progressLimit, "Maximum number of matching workouts, newest first. Defaults to 12.", 6)
+}
+
 internal fun Operation.Builder.scalarSummaryQueryParameters() {
     metricTypePathParameter()
     instantRangeParameters(

@@ -30,6 +30,7 @@ internal object QueryParamSpecs {
     val raw = BooleanParamSpec("raw", default = false)
 
     val readLimit = IntParamSpec("limit", default = 500, min = 1, max = 5000)
+    val progressLimit = IntParamSpec("limit", default = 12, min = 1, max = 50)
     val adminLimit = IntParamSpec("limit", default = 100, min = 1, max = 1000)
     val periodDays = IntParamSpec("periodDays", default = 7, min = 1, max = 90)
 

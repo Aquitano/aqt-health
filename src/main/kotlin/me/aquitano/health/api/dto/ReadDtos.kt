@@ -292,6 +292,14 @@ data class HealthDayResponse(
     val weight: HealthDayWeightResponse? = null,
     val sleep: HealthDaySleepResponse? = null,
     val workouts: List<WorkoutResponse>? = null,
+    val workoutSummary: DayWorkoutSummary? = null,
+)
+
+@Serializable
+data class DayWorkoutSummary(
+    val recordCount: Int,
+    val workoutCount: Int,
+    val durationSeconds: Long?,
 )
 
 @Serializable

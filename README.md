@@ -1,6 +1,13 @@
-# aqt-health
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img src="docs/assets/banner-light.svg" alt="aqt-health. health in your terminal. check your sleep, activity and workouts from the CLI." width="100%">
+</picture>
 
-A single-user health API built with Kotlin, Ktor, PostgreSQL, Exposed and Flyway. The server syncs Withings, Google Health and Hevy. The [CLI](#reading-data) lets you and your agents check connections, start syncs, import Android Health Connect backups and query the results as JSON.
+`aqt-health` syncs Withings, Google Health and Hevy into one personal PostgreSQL database. The [CLI](#reading-data) lets you and your agents check connections, start syncs, import Android Health Connect backups and query the results as JSON.
+
+The single-user API runs on Kotlin and Ktor. It uses Exposed for database access and Flyway for migrations.
 
 ## Run locally
 
@@ -299,6 +306,19 @@ Workouts include ordered exercises and sets, template and superset IDs, notes, r
 
 Each source reports its own sessions. The same workout can appear in both Hevy and a phone backup. Use `workouts provider=hevy` or `lifts provider=hevy` to count just the Hevy sessions.
 
+## Exercise progress
+
+```bash
+aqt-health progress "bench press"
+aqt-health progress exerciseTemplateId=79D0BB3A provider=hevy limit=6
+```
+
+`GET /api/v2/workouts/progress` looks at the latest 12 matching workouts by default. Use `limit` from 1 to 50. A name matches part of the exercise title. Use the template ID from `lifts` to follow one variant through a rename. The API accepts the same date and source filters as `workouts/exercises`. Each source has its own history. The CLI includes source names.
+
+Each history lists sessions newest first. Only the matching exercises appear. `workingVolumeKg` sums weight times reps when every working set has both measurements. Warmups and assisted sets with negative weights are separate. A missing measurement leaves volume unknown. Notes and workout details stay out of this response.
+
+Between consecutive sessions, `repDelta` compares the most reps at the same weight. `weightDeltaKg` compares the heaviest weight at the same reps. Both use the same set type and RPE. Two sets with no RPE can match with `effortRecorded=false`. A pair with no comparable sets has an empty `changes` list. Use `hasMoreWorkouts` to tell when the selected range contains older sessions.
+
 ## Google Health provider
 
 The server requests [all available sources](https://developers.google.com/health/filters) and keeps the response pages in the ingestion log. It uses Google's generated v4 client for reconciled measurements and daily roll-ups. It also reads list-only records, account data and [v4beta data types](https://developers.google.com/health/data-types) over HTTP.
@@ -365,6 +385,14 @@ Connecting and syncing work as for Google Health, under `/api/v2/providers/withi
 
 The raw Withings responses stay in the ingestion log in full. Metrics without a table yet, such as SpO2, temperature or vascular age, exist only there until a projection reads them.
 
+## Counting workouts across devices
+
+Use `aqt-health day 2026-04-19 modules=workouts timezone=Europe/Berlin` for one day's sessions. `workoutSummary.recordCount` counts the original records and `workoutCount` counts the sessions after matching copies. The day follows the local start time.
+
+The day view combines workouts from different accounts when their start and end times match exactly, the duration is positive and the activity and titles agree or give no conflicting detail. It compares logged sets by exercise. It compares phone segment names only with other segment names, since a phone may label a whole lifting session as weightlifting. The server matches biking, running, walking, strength training and weightlifting across [Health Connect](https://developer.android.com/reference/android/health/connect/datatypes/ExerciseSessionType) and [Google Health](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints). It prefers a record with weighted sets, then logged reps, then other logged sets ahead of phone segments. With sources enabled, `alsoRecordedBy` lists the other accounts. Filtering by provider happens before matching.
+
+Different times, conflicting details or multiple records from one account keep the sessions separate. Overlapping sessions carry `possibleDuplicate`. Check them before using the count. The summary omits duration if there are no records or any unresolved overlaps. `aqt-health workouts` still returns every original.
+
 ## Reading data
 
 The server's OpenAPI document is the endpoint reference. The CLI lists it:
@@ -413,6 +441,10 @@ Read responses name each quantity the same way everywhere:
 - Aggregates of one metric use `count`, `minValue`, `maxValue` and `avgValue`, with the unit in `unit`.
 - Fields of fixed-shape records name the statistic, the quantity and the unit, such as `avgHeartRateBpm` or `systolicMmhg`. Statistics are always `min`, `max` and `avg`, and a step total is always `steps`.
 - Trend blocks sit under the quantity's key, so their fields name the period, the statistic and the unit, such as `currentAvgBpm`.
+
+Use `aqt-health get dashboard/trends periodDays=7 toDate=2026-04-19 timezone=Europe/Berlin` to compare two local weeks. In each step, heart rate and sleep block, `currentCoverage` and `previousCoverage` report the observed days out of `periodDays`, sources, latest local date and latest timestamp. The observation count covers step bucket contributions, heart rate samples or sleep sessions. Steps use the end of the last recorded bucket. On dates without buckets, an explicit zero from a Health Connect backup counts as an observation at the start of its interval. Sleep uses the wake date and includes the full session duration. One observation counts as a day with data, even if the device recorded only part of that day.
+
+A missing period has no value. A recorded zero stays zero. The server omits `percentChange` unless both periods have ended, every date has data and the previous value is nonzero. Use yesterday as `toDate` for the latest finished period. Weight still compares the last two measurements through `toDate`.
 
 Ingestion records keep their own field names, because the log stores records in that format. A sleep summary is ingested with `hrAverageBpm` and read back as `avgHeartRateBpm`.
 

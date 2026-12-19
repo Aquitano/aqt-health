@@ -6,6 +6,8 @@ import me.aquitano.health.application.metric.common.repository.BaseMetricReadRep
 import me.aquitano.health.application.metric.common.repository.LocalDayOf
 import me.aquitano.health.application.metric.common.repository.ReadFilters
 import me.aquitano.health.application.metric.common.repository.TimeFilterMode
+import me.aquitano.health.application.metric.common.repository.TrendDay
+import me.aquitano.health.domain.ScalarMetricTypes
 import me.aquitano.health.infrastructure.database.tables.CanonicalScalarSamplesView
 import me.aquitano.health.infrastructure.database.tables.MetricCatalogTable
 import me.aquitano.health.infrastructure.database.tables.ScalarSamplesTable
@@ -16,9 +18,11 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.avg
 import org.jetbrains.exposed.v1.core.count
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.max
 import org.jetbrains.exposed.v1.core.min
+import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.time.ZoneId
@@ -126,6 +130,20 @@ class ScalarSampleReadRepository : BaseMetricReadRepository() {
                     avgValue = it[avgExpression]?.toDouble(),
                 )
             }
+    }
+
+    internal fun heartRateTrendDays(filters: ReadFilters): List<TrendDay> {
+        val table = CanonicalScalarSamplesView
+        val where = timestampConditions(filters, table.sourceInstanceId, table.measuredAt) ?: return emptyList()
+        val day = LocalDayOf(table.measuredAt, filters.timezone)
+        val total = table.value.sum()
+        val latest = table.measuredAt.max()
+        val count = table.value.count()
+        return table
+            .select(day, table.sourceInstanceId, total, latest, count)
+            .where(where and (table.metricType eq ScalarMetricTypes.HEART_RATE))
+            .groupBy(day, table.sourceInstanceId)
+            .map { TrendDay(it[day], it[table.sourceInstanceId], it[latest]!!.toInstant(), it[total]!!, it[count]) }
     }
 
     /** Per-day min/max/avg/count for the range, bucketed by the calendar day of [zone]. */
