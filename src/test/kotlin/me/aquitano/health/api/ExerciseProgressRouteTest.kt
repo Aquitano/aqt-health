@@ -15,6 +15,31 @@ import kotlin.test.assertTrue
 
 class ExerciseProgressRouteTest : PostgresIntegrationTest() {
     @Test
+    fun workoutsWithoutExercisesDoNotUseUpTheProgressWindow() =
+        testApplication {
+            configureTestApplication()
+            workout("hevy", "01", "Bench", 70, 6, 8)
+            val result =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """
+                        {"provider":"health_connect","providerInstanceId":"phone","ingestedAt":"2026-04-06T09:00:00Z","sourcePayload":{},
+                         "records":[{"type":"workout","title":"Walk","providerRecordId":"walk",
+                           "startAt":"2026-04-02T08:00:00Z","endAt":"2026-04-02T09:00:00Z"}]}
+                        """.trimIndent(),
+                    )
+                }
+            assertEquals(HttpStatusCode.Created, result.status)
+            val history = progress("limit=1")
+            assertEquals(2, history.getValue("items").jsonArray.size)
+            assertFalse(history.getValue("hasMoreWorkouts").jsonPrimitive.boolean)
+            val all = client.get("/api/v2/workouts") { authorized() }.jsonBody()
+            assertEquals(2, all.getValue("items").jsonArray.size)
+        }
+
+    @Test
     fun progressGroupsByTemplateAndSourceAndComparesWorkingSetsAtTheSameEffort() =
         testApplication {
             configureTestApplication()

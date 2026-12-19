@@ -47,7 +47,7 @@ class RecordDetailsQueryService(
         val limit = params.int(QueryParamSpecs.progressLimit)
         val rows =
             suspendDbTransaction(db = database) {
-                repository.workouts(filters.copy(limit = limit, includeSource = true), exercise, templateId)
+                repository.workouts(filters.copy(limit = limit, includeSource = true), exercise, templateId, requireExercise = true)
             }
         return exerciseProgress(rows, limit, exercise, templateId, filters.includeSource)
     }
