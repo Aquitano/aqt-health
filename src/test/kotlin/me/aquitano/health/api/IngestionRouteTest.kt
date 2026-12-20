@@ -128,6 +128,7 @@ class IngestionRouteTest : PostgresIntegrationTest() {
                 }
 
             assertEquals(HttpStatusCode.Created, response.status)
+            assertEquals(3, response.jsonBody()["recordsReceived"]!!.jsonPrimitive.int)
             val rejected = response.jsonBody()["rejectedRecords"]!!.jsonArray.map { it.jsonObject }
             assertEquals(
                 listOf(1 to "steps:flat", 2 to "sleep:blink"),
@@ -135,6 +136,16 @@ class IngestionRouteTest : PostgresIntegrationTest() {
             )
             assertEquals(1, database.countRows("step_samples"))
             assertEquals(0, database.countRows("sleep_sessions"))
+
+            val ambiguous =
+                client.post("/api/v2/ingestion/batches?skipInvalidRecords=true") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(phoneBatch("blink-3").replace("steps:flat", "steps:short"))
+                }
+
+            assertEquals(HttpStatusCode.BadRequest, ambiguous.status)
+            assertEquals(1, database.countRows("ingestion_batches"))
         }
 
     @Test

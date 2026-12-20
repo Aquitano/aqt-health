@@ -69,9 +69,9 @@ class IngestionMappingService {
                     }
                 }.orEmpty()
 
+        // A rejected record still claims its ID, so skipping it cannot hide a duplicate.
         val duplicateProviderIds =
-            records
-                .mapNotNull { it.record.providerRecordId }
+            (records.mapNotNull { it.record.providerRecordId } + rejectedRecords.mapNotNull { it.providerRecordId })
                 .groupingBy { it }
                 .eachCount()
                 .filterValues { it > 1 }

@@ -87,6 +87,7 @@ class IngestionService(
     ): IngestionSummaryResponse {
         val validated = mappingService.validateAndMap(request, allowEmptyRecords, skipInvalidRecords)
         val importSnapshot = validated.healthConnectSnapshot()
+        val recordsReceived = validated.records.size + validated.rejectedRecords.size
         val rejectedRecords =
             validated.rejectedRecords.map { rejected ->
                 RejectedRecordResponse(rejected.index, rejected.providerRecordId, rejected.issues.map(ValidationIssue::toErrorDetail))
@@ -137,7 +138,7 @@ class IngestionService(
                             batchId = duplicateId,
                             status = BatchStatus.Processed,
                             duplicateBatch = true,
-                            recordsReceived = validated.records.size,
+                            recordsReceived = recordsReceived,
                             ingestionRecordsStored = 0,
                             metricsCreated = emptyMap(),
                             metricsSkipped =
@@ -237,7 +238,7 @@ class IngestionService(
                         batchId = batchId,
                         status = BatchStatus.Processed,
                         duplicateBatch = false,
-                        recordsReceived = validated.records.size,
+                        recordsReceived = recordsReceived,
                         ingestionRecordsStored = ingestionRecords.size,
                         metricsCreated = created.counts,
                         metricsSkipped =
