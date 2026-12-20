@@ -170,10 +170,7 @@ class IngestionMappingService {
             }
 
             is ScalarDeletion -> {
-                if (ScalarMetricRegistry.find(dto.metricType) == null) {
-                    issues.add(ValidationIssue("$field.metricType", ValidationIssueCodes.UnsupportedValue, "unsupported scalar metric type"))
-                }
-                mapDeletion(field, dto.providerRecordId, RecordTypes.SCALAR, dto.deletedAt, issues)
+                mapScalarDeletion(field, dto, issues)
             }
 
             is DataPoint -> {

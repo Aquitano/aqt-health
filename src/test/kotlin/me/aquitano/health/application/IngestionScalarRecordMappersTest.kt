@@ -1,5 +1,6 @@
 package me.aquitano.health.application
 
+import me.aquitano.health.api.dto.ScalarDeletion
 import me.aquitano.health.api.dto.ScalarSample
 import me.aquitano.health.domain.ScalarSampleRecord
 import me.aquitano.health.domain.ValidationIssue
@@ -115,6 +116,23 @@ class IngestionScalarRecordMappersTest {
         val unsupportedSegment = mutableListOf<ValidationIssue>()
         assertNull(map("segmental_muscle_mass", 3.2, segment = "left_hand", issues = unsupportedSegment))
         assertTrue(unsupportedSegment.any { it.field == "records[0].segment" })
+    }
+
+    @Test
+    fun deletionsRefuseAContextOrSegmentNoSampleOfTheMetricCanCarry() {
+        fun issuesFor(
+            metricType: String,
+            context: String? = null,
+            segment: String? = null,
+        ) = mutableListOf<ValidationIssue>().also {
+            mapScalarDeletion("records[0]", ScalarDeletion("hc-1", metricType, context, segment, deletedAt = measuredAt), it)
+        }
+
+        assertTrue(issuesFor("weight").isEmpty())
+        assertTrue(issuesFor("respiratory_rate").isEmpty())
+        assertTrue(issuesFor("heart_rate", context = "resting").isEmpty())
+        assertTrue(issuesFor("weight", context = "resting").any { it.field == "records[0].context" })
+        assertTrue(issuesFor("fat_mass", segment = "left_arm").any { it.field == "records[0].segment" })
     }
 
     @Test
