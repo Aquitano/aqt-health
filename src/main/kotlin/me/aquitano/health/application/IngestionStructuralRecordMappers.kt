@@ -15,6 +15,7 @@ import me.aquitano.health.domain.SleepSummaryRecord
 import me.aquitano.health.domain.StepIntervalRecord
 import me.aquitano.health.domain.ValidationIssue
 import me.aquitano.health.domain.ValidationIssueCodes
+import java.time.Duration
 import java.time.Instant
 
 /** Mappers for structural records (intervals, sessions, summaries, paired measurements). */
@@ -65,6 +66,25 @@ internal fun mapStepInterval(
     }
 }
 
+// Sleep rows store whole seconds and the database requires more than zero, so a shorter range
+// would pass validation and then fail the insert.
+private fun lastsWholeSecond(
+    startAt: Instant,
+    endAt: Instant,
+): Boolean = Duration.between(startAt, endAt).seconds > 0
+
+private fun requireWholeSecond(
+    field: String,
+    startAt: Instant?,
+    endAt: Instant?,
+    issues: MutableList<ValidationIssue>,
+) {
+    if (startAt == null || endAt == null || lastsWholeSecond(startAt, endAt)) return
+    val (issueField, message) =
+        if (startAt.isBefore(endAt)) "$field.endAt" to "must be at least one second after startAt" else "$field.startAt" to "must be before endAt"
+    issues.add(ValidationIssue(field = issueField, code = ValidationIssueCodes.InvalidRange, message = message))
+}
+
 internal fun mapSleepSession(
     field: String,
     dto: SleepSession,
@@ -73,15 +93,7 @@ internal fun mapSleepSession(
     val startAt = parseInstant(dto.startAt, "$field.startAt", issues)
     val endAt = parseInstant(dto.endAt, "$field.endAt", issues)
 
-    if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
-        issues.add(
-            ValidationIssue(
-                field = "$field.startAt",
-                code = ValidationIssueCodes.InvalidRange,
-                message = "must be before endAt",
-            ),
-        )
-    }
+    requireWholeSecond(field, startAt, endAt, issues)
 
     val stages =
         dto.stages.mapIndexedNotNull { stageIndex, stageDto ->
@@ -94,7 +106,7 @@ internal fun mapSleepSession(
             )
         }
 
-    return if (startAt != null && endAt != null && startAt.isBefore(endAt)) {
+    return if (startAt != null && endAt != null && lastsWholeSecond(startAt, endAt)) {
         SleepSessionRecord(
             providerRecordId = dto.providerRecordId,
             startAt = startAt,
@@ -126,15 +138,7 @@ private fun mapSleepStage(
             ),
         )
     }
-    if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
-        issues.add(
-            ValidationIssue(
-                field = "$field.startAt",
-                code = ValidationIssueCodes.InvalidRange,
-                message = "must be before endAt",
-            ),
-        )
-    }
+    requireWholeSecond(field, startAt, endAt, issues)
     if (startAt != null && endAt != null && sessionStart != null && sessionEnd != null) {
         if (startAt.isBefore(sessionStart) || endAt.isAfter(sessionEnd)) {
             issues.add(
@@ -150,9 +154,7 @@ private fun mapSleepStage(
     return if (stage in SleepStages.supported &&
         startAt != null &&
         endAt != null &&
-        startAt.isBefore(
-            endAt,
-        )
+        lastsWholeSecond(startAt, endAt)
     ) {
         SleepStageRecord(stage, startAt, endAt)
     } else {

@@ -15,10 +15,16 @@ class IngestionMappingService {
      * [allowEmptyRecords] is for provider sync only: an upstream window that returned nothing is
      * still stored as an empty processed batch so the window dedupes on the next run. The public
      * ingestion API keeps rejecting empty batches.
+     *
+     * With [skipInvalidRecords], a record with validation issues is left out and returned in
+     * [ValidatedIngestionBatch.rejectedRecords] instead of failing the batch. A client that cannot
+     * change its source data, such as a phone app reading Health Connect, uses it to move past a
+     * bad record. Issues with the batch itself still fail it.
      */
     fun validateAndMap(
         request: IngestionBatchRequest,
         allowEmptyRecords: Boolean = false,
+        skipInvalidRecords: Boolean = false,
     ): ValidatedIngestionBatch {
         val issues = mutableListOf<ValidationIssue>()
         val provider = normalizeProvider(request.provider, issues)
@@ -48,17 +54,24 @@ class IngestionMappingService {
             )
         }
 
+        val rejectedRecords = mutableListOf<RejectedRecord>()
         val records =
             inputRecords
                 ?.mapIndexedNotNull { index, dto ->
-                    mapRecord(index, dto, issues)?.let { record ->
-                        NewIngestionRecord(record, AppJson.encodeToString(IngestionRecord.serializer(), dto))
+                    // A mapper can return a record and still report issues, so the issues decide.
+                    val recordIssues = mutableListOf<ValidationIssue>()
+                    val record = mapRecord(index, dto, recordIssues)
+                    val traced = recordIssues.map { it.copy(providerRecordId = dto.providerRecordId) }
+                    when {
+                        traced.isEmpty() -> record?.let { NewIngestionRecord(it, AppJson.encodeToString(IngestionRecord.serializer(), dto)) }
+                        skipInvalidRecords -> null.also { rejectedRecords += RejectedRecord(index, dto.providerRecordId, traced) }
+                        else -> null.also { issues += traced }
                     }
                 }.orEmpty()
 
+        // A rejected record still claims its ID, so skipping it cannot hide a duplicate.
         val duplicateProviderIds =
-            records
-                .mapNotNull { it.record.providerRecordId }
+            (records.mapNotNull { it.record.providerRecordId } + rejectedRecords.mapNotNull { it.providerRecordId })
                 .groupingBy { it }
                 .eachCount()
                 .filterValues { it > 1 }
@@ -82,6 +95,7 @@ class IngestionMappingService {
             ingestedAt = ingestedAt,
             sourcePayload = sourcePayload,
             records = records,
+            rejectedRecords = rejectedRecords,
         )
     }
 

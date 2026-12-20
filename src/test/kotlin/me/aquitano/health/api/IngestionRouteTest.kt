@@ -90,6 +90,65 @@ class IngestionRouteTest : PostgresIntegrationTest() {
         }
 
     @Test
+    fun sleepShorterThanASecondIsRefusedWithTheRecordId() =
+        testApplication {
+            val database = configureTestApplication()
+
+            val response =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(phoneBatch("blink-1"))
+                }
+
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+            val details =
+                response
+                    .jsonBody()["error"]!!
+                    .jsonObject["details"]!!
+                    .jsonArray
+                    .map { it.jsonObject }
+            assertEquals(
+                listOf("records[1].startAt" to "steps:flat", "records[2].endAt" to "sleep:blink"),
+                details.map { it["field"]!!.jsonPrimitive.content to it["providerRecordId"]!!.jsonPrimitive.content },
+            )
+            assertEquals(0, database.countRows("ingestion_batches"))
+        }
+
+    @Test
+    fun invalidRecordsAreSkippedWhenAsked() =
+        testApplication {
+            val database = configureTestApplication()
+
+            val response =
+                client.post("/api/v2/ingestion/batches?skipInvalidRecords=true") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(phoneBatch("blink-2"))
+                }
+
+            assertEquals(HttpStatusCode.Created, response.status)
+            assertEquals(3, response.jsonBody()["recordsReceived"]!!.jsonPrimitive.int)
+            val rejected = response.jsonBody()["rejectedRecords"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(
+                listOf(1 to "steps:flat", 2 to "sleep:blink"),
+                rejected.map { it["index"]!!.jsonPrimitive.int to it["providerRecordId"]!!.jsonPrimitive.content },
+            )
+            assertEquals(1, database.countRows("step_samples"))
+            assertEquals(0, database.countRows("sleep_sessions"))
+
+            val ambiguous =
+                client.post("/api/v2/ingestion/batches?skipInvalidRecords=true") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(phoneBatch("blink-3").replace("steps:flat", "steps:short"))
+                }
+
+            assertEquals(HttpStatusCode.BadRequest, ambiguous.status)
+            assertEquals(1, database.countRows("ingestion_batches"))
+        }
+
+    @Test
     fun mixedBatchPersistsIngestionAndMetricRecords() =
         testApplication {
             val database = configureTestApplication()
@@ -618,5 +677,16 @@ class IngestionRouteTest : PostgresIntegrationTest() {
             }
           ]
         }
+        """.trimIndent()
+
+    private fun phoneBatch(batchExternalId: String) =
+        """
+        {"provider":"health_connect","providerInstanceId":"health-connect:com.google.android.apps.fitness","batchExternalId":"$batchExternalId",
+         "ingestedAt":"2026-12-20T10:00:00Z","sourcePayload":{},
+         "records":[
+           {"type":"step_interval","providerRecordId":"steps:short","startAt":"2026-12-19T08:15:02.120Z","endAt":"2026-12-19T08:15:02.500Z","steps":3},
+           {"type":"step_interval","providerRecordId":"steps:flat","startAt":"2026-12-19T08:16:00.000Z","endAt":"2026-12-19T08:16:00.000Z","steps":12},
+           {"type":"sleep_session","providerRecordId":"sleep:blink","startAt":"2026-12-19T03:00:00.000Z","endAt":"2026-12-19T03:00:00.500Z"}
+         ]}
         """.trimIndent()
 }

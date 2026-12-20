@@ -5,6 +5,8 @@ import kotlinx.serialization.json.JsonObject
 import me.aquitano.health.api.dto.IngestionBatchRequest
 import me.aquitano.health.api.dto.IngestionSummaryResponse
 import me.aquitano.health.api.dto.MetricSkippedCountsResponse
+import me.aquitano.health.api.dto.RejectedRecordResponse
+import me.aquitano.health.api.toErrorDetail
 import me.aquitano.health.application.metric.common.MetricWrite
 import me.aquitano.health.application.metric.common.MetricWriteService
 import me.aquitano.health.domain.*
@@ -74,15 +76,22 @@ class IngestionService(
 
     /**
      * [allowEmptyRecords] lets provider sync persist empty windows while direct ingestion stays strict.
+     * [skipInvalidRecords] stores the valid records and reports the rest; see [IngestionMappingService.validateAndMap].
      */
     suspend fun ingestBatch(
         request: IngestionBatchRequest,
         now: Instant,
         snapshot: IngestionSnapshot? = null,
         allowEmptyRecords: Boolean = false,
+        skipInvalidRecords: Boolean = false,
     ): IngestionSummaryResponse {
-        val validated = mappingService.validateAndMap(request, allowEmptyRecords)
+        val validated = mappingService.validateAndMap(request, allowEmptyRecords, skipInvalidRecords)
         val importSnapshot = validated.healthConnectSnapshot()
+        val recordsReceived = validated.records.size + validated.rejectedRecords.size
+        val rejectedRecords =
+            validated.rejectedRecords.map { rejected ->
+                RejectedRecordResponse(rejected.index, rejected.providerRecordId, rejected.issues.map(ValidationIssue::toErrorDetail))
+            }
         logger.infoWithContext(
             "ingestion_batch_received",
             "provider" to validated.provider,
@@ -90,6 +99,14 @@ class IngestionService(
             "recordCount" to validated.records.size,
             "hasExternalId" to (validated.batchExternalId != null),
         )
+        if (rejectedRecords.isNotEmpty()) {
+            logger.warnWithContext(
+                "ingestion_records_rejected",
+                "providerInstanceId" to validated.providerInstanceId,
+                "fields" to validated.rejectedRecords.flatMap { rejected -> rejected.issues.map { it.field } },
+                "providerRecordIds" to validated.rejectedRecords.map { it.providerRecordId },
+            )
+        }
         val transactionResult =
             suspendDbTransaction(db = database) {
                 val sourceInstance =
@@ -121,7 +138,7 @@ class IngestionService(
                             batchId = duplicateId,
                             status = BatchStatus.Processed,
                             duplicateBatch = true,
-                            recordsReceived = validated.records.size,
+                            recordsReceived = recordsReceived,
                             ingestionRecordsStored = 0,
                             metricsCreated = emptyMap(),
                             metricsSkipped =
@@ -129,6 +146,7 @@ class IngestionService(
                                     duplicates = 0,
                                 ),
                             affectedStepSummaryDates = emptyList(),
+                            rejectedRecords = rejectedRecords,
                         ),
                         DerivedRebuildRequest(sourceInstanceId = sourceInstance.id),
                         MetricCreatedCounts(),
@@ -220,7 +238,7 @@ class IngestionService(
                         batchId = batchId,
                         status = BatchStatus.Processed,
                         duplicateBatch = false,
-                        recordsReceived = validated.records.size,
+                        recordsReceived = recordsReceived,
                         ingestionRecordsStored = ingestionRecords.size,
                         metricsCreated = created.counts,
                         metricsSkipped =
@@ -229,6 +247,7 @@ class IngestionService(
                             ),
                         affectedStepSummaryDates =
                             affectedStepDates.map { it.toString() },
+                        rejectedRecords = rejectedRecords,
                     )
                 val rebuildRequest =
                     DerivedRebuildRequest(

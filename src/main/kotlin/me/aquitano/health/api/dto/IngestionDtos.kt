@@ -5,6 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import me.aquitano.health.api.ErrorDetail
 import me.aquitano.health.domain.BatchStatus
 
 @Serializable
@@ -235,6 +236,16 @@ data class IngestionSummaryResponse(
     val metricsSkipped: MetricSkippedCountsResponse,
     @JsonSchema.ItemsRef(String::class)
     val affectedStepSummaryDates: List<String>,
+    @JsonSchema.Description("Records left out because they failed validation. Only filled when the request sets skipInvalidRecords.")
+    val rejectedRecords: List<RejectedRecordResponse> = emptyList(),
+)
+
+@Serializable
+data class RejectedRecordResponse(
+    @JsonSchema.Description("Position of the record in the request's records array.")
+    val index: Int,
+    val providerRecordId: String?,
+    val details: List<ErrorDetail>,
 )
 
 @Serializable

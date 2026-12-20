@@ -183,13 +183,14 @@ function* metrics(dataType: string, id: string, startAt: string, endAt: string |
       }
       break;
     case "sleep-session": {
-      if (!endAt || endAt <= startAt) break;
+      // The server stores sleep in whole seconds and refuses a session or stage shorter than one.
+      if (!endAt || Date.parse(endAt) - Date.parse(startAt) < 1000) break;
       const names = ["unknown", "awake", "asleep", "awake", "light", "deep", "rem", "awake"];
       const stages = (samples.sleep_stages_table ?? []).flatMap(({ stage_type, stage_start_time, stage_end_time }) => {
         if (typeof stage_type !== "number" || typeof stage_start_time !== "number" || typeof stage_end_time !== "number") return [];
         const from = new Date(stage_start_time).toISOString();
         const to = new Date(stage_end_time).toISOString();
-        if (from >= to || from < startAt || to > endAt) return [];
+        if (stage_end_time - stage_start_time < 1000 || from < startAt || to > endAt) return [];
         return [{ stage: names[stage_type] ?? "unknown", startAt: from, endAt: to }];
       });
       yield { type: "sleep_session", providerRecordId, startAt, endAt, stages };
