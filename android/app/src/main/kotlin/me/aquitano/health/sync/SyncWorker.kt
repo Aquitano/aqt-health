@@ -83,7 +83,6 @@ private fun SyncProgress?.report(error: String?, stopped: Boolean = false) =
         error = error,
         stopped = stopped,
         skipped = this?.skipped ?: 0,
-        skippedRecords = this?.skippedRecords.orEmpty(),
     )
 
 object SyncSchedule {

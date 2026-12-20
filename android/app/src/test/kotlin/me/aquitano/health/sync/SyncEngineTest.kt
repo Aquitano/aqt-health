@@ -164,5 +164,7 @@ class SyncEngineTest {
         override suspend fun saveHevyWorkout(workout: HevyWorkout) {
             hevy = workout
         }
+
+        override suspend fun addSkipped(descriptions: List<String>) = Unit
     }
 }

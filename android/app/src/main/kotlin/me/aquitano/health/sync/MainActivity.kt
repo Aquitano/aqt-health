@@ -83,6 +83,8 @@ private fun SyncScreen(state: AppState) {
     val context = LocalContext.current
     val report by state.report.collectAsState(initial = null)
     val hevy by state.hevy.collectAsState(initial = null)
+    val skipped by state.skipped.collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
     val saved by state.settings.collectAsState(initial = null)
     val cursors by remember(saved?.url) { saved?.url?.let(state::cursors) ?: flowOf(emptyMap()) }.collectAsState(initial = emptyMap())
     val works by remember {
@@ -126,6 +128,7 @@ private fun SyncScreen(state: AppState) {
         Text("AQT Health Sync", style = MaterialTheme.typography.headlineSmall)
         Text("Sends Health Connect data to your AQT Health server every hour. Version $version.")
         SyncCard(status, report, allowed.size, unread, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
+        if (skipped.isNotEmpty()) SkippedCard(skipped) { scope.launch { state.clearSkipped() } }
         if (client == null) {
             Text("Health Connect is not available on this phone.", color = MaterialTheme.colorScheme.error)
         } else {
@@ -211,14 +214,20 @@ private fun LastRun(report: SyncReport) {
         report.stopped -> Text("Android stopped it before it finished. The next run continues from there.")
         else -> Text("Finished without errors.")
     }
-    if (report.skipped > 0) {
-        Text("${report.skipped} records skipped because the server cannot take their time range:")
+    if (report.skipped > 0) Text("${report.skipped} records left out, listed under Not sent.")
+}
+
+@Composable
+private fun SkippedCard(skipped: List<String>, onClear: () -> Unit) {
+    Section("Not sent") {
+        Text("The server cannot take the time range of these Health Connect records, so the sync leaves them out.")
         Text(
-            report.skippedRecords.joinToString("\n"),
+            skipped.asReversed().joinToString("\n"),
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        TextButton(onClick = onClear) { Text("Clear list") }
     }
 }
 

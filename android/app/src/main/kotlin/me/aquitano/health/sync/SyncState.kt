@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import okhttp3.HttpUrl
 
 /** Where the sync of one record type stands. */
@@ -52,9 +54,8 @@ data class SyncReport(
     val error: String? = null,
     /** Android stopped the run before it finished. The next run continues from the saved position. */
     val stopped: Boolean = false,
-    /** Records not sent because the server cannot take their time range, with the first few described. */
+    /** Records this run left out because the server cannot take their time range. */
     val skipped: Int = 0,
-    val skippedRecords: List<String> = emptyList(),
 )
 
 @Serializable
@@ -74,6 +75,9 @@ interface SyncState {
     suspend fun hevyWorkout(): HevyWorkout?
 
     suspend fun saveHevyWorkout(workout: HevyWorkout)
+
+    /** Describes records left out of the sync, kept until the user clears them. */
+    suspend fun addSkipped(descriptions: List<String>)
 }
 
 private val Context.store: DataStore<Preferences> by preferencesDataStore("sync")
@@ -85,10 +89,15 @@ class AppState(context: Context) {
     val settings: Flow<ServerSettings?> = store.data.map { it.decode(SETTINGS, ServerSettings.serializer()) }
     val report: Flow<SyncReport?> = store.data.map { it.decode(REPORT, SyncReport.serializer()) }
     val hevy: Flow<HevyWorkout?> = store.data.map { it.decode(HEVY, HevyWorkout.serializer()) }
+    val skipped: Flow<List<String>> = store.data.map { it.decode(SKIPPED, skippedSerializer).orEmpty() }
 
     suspend fun saveSettings(settings: ServerSettings) = put(SETTINGS, ServerSettings.serializer(), settings)
 
     suspend fun saveReport(report: SyncReport) = put(REPORT, SyncReport.serializer(), report)
+
+    suspend fun clearSkipped() {
+        store.edit { it.remove(SKIPPED) }
+    }
 
     /** Progress records what [server] has stored, so another URL starts over. */
     fun progress(server: HttpUrl): SyncState = ServerProgress("$server")
@@ -118,6 +127,15 @@ class AppState(context: Context) {
         override suspend fun hevyWorkout() = hevy.first()
 
         override suspend fun saveHevyWorkout(workout: HevyWorkout) = put(HEVY, HevyWorkout.serializer(), workout)
+
+        // A full read that starts over meets the same records again, so the list only keeps the newest of each.
+        override suspend fun addSkipped(descriptions: List<String>) {
+            store.edit { prefs ->
+                val kept = prefs.decode(SKIPPED, skippedSerializer).orEmpty()
+                val all = (kept - descriptions.toSet() + descriptions).takeLast(MAX_SKIPPED)
+                prefs[SKIPPED] = ingestionJson.encodeToString(skippedSerializer, all)
+            }
+        }
     }
 
     private fun cursorKey(type: SyncedType, server: String) = stringPreferencesKey("cursor.${type.dataType}.$server")
@@ -135,5 +153,8 @@ class AppState(context: Context) {
         val SETTINGS = stringPreferencesKey("settings")
         val REPORT = stringPreferencesKey("report")
         val HEVY = stringPreferencesKey("hevy")
+        val SKIPPED = stringPreferencesKey("skipped")
+        val skippedSerializer = ListSerializer(String.serializer())
+        const val MAX_SKIPPED = 50
     }
 }

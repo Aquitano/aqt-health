@@ -109,5 +109,19 @@ class RecordMappingTest {
         assertEquals(listOf("light", "awake", "asleep"), session.stages.map { it.stage })
     }
 
+    @Test
+    fun `sleep shorter than a second is left out because the server stores whole seconds`() {
+        val stages =
+            listOf(
+                SleepSessionRecord.Stage(start, start.plusMillis(999), SleepSessionRecord.STAGE_TYPE_AWAKE),
+                SleepSessionRecord.Stage(start.plusMillis(999), start.plusSeconds(1800), SleepSessionRecord.STAGE_TYPE_DEEP),
+            )
+        val night = SleepSessionRecord(start, ZoneOffset.UTC, start.plusSeconds(1800), ZoneOffset.UTC, metadata = metadata, stages = stages)
+        val blink = SleepSessionRecord(start, ZoneOffset.UTC, start.plusMillis(999), ZoneOffset.UTC, metadata = metadata)
+
+        assertEquals(listOf("deep"), (night.toIngestion(SyncedType.SLEEP, "").last() as SleepSession).stages.map { it.stage })
+        assertEquals(listOf(true, false), listOf(night, blink).map { it.rangeAccepted() })
+    }
+
     private fun String.snake() = replace(Regex("([a-z])([A-Z])"), "$1_$2").lowercase()
 }

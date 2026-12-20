@@ -21,9 +21,8 @@ data class SyncProgress(
     val fullRead: Boolean,
     val uploadedRecords: Int,
     val deletions: Int,
-    /** Records the server cannot take, with the first few described for the report. */
+    /** Records left out because the server cannot take their time range. [SyncState.addSkipped] keeps them. */
     val skipped: Int = 0,
-    val skippedRecords: List<String> = emptyList(),
 )
 
 private const val HEVY_PACKAGE = "com.hevy"
@@ -48,14 +47,12 @@ class SyncEngine(
     private var typeCount = 0
     private var fullRead = false
     private var skipped = 0
-    private val skippedRecords = mutableListOf<String>()
 
     /** [history] says whether Health Connect lets this app read records older than 30 days. */
     suspend fun sync(types: Collection<SyncedType>, history: Boolean): SyncOutcome {
         uploaded = 0
         deletions = 0
         skipped = 0
-        skippedRecords.clear()
         this.history = history
         typeCount = types.size
         val refused = mutableListOf<Pair<SyncedType, SyncOutcome.Failed>>()
@@ -128,12 +125,15 @@ class SyncEngine(
     }
 
     private suspend fun report(type: SyncedType) =
-        onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions, skipped, skippedRecords.toList()))
+        onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions, skipped))
 
     private suspend fun send(type: SyncedType, stored: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
         val (records, unusable) = stored.partition { it.record.rangeAccepted() }
         if (unusable.isNotEmpty()) {
-            unusable.forEach { skip(type, it) }
+            val described = unusable.map { "${type.label} from ${it.packageName}: ${it.record.rangeText()}, id ${it.record.metadata.id}" }
+            described.forEach { Log.w(LOG_TAG, "Skipped, the server cannot take its time range: $it") }
+            state.addSkipped(described)
+            skipped += unusable.size
             report(type)
         }
         val byPackage = records.groupBy { it.packageName }
@@ -157,13 +157,6 @@ class SyncEngine(
         deletions += tombstones.size
         report(type)
         return null
-    }
-
-    private fun skip(type: SyncedType, stored: StoredRecord) {
-        val description = "${type.label} from ${stored.packageName}: ${stored.record.rangeText()}, id ${stored.record.metadata.id}"
-        Log.w(LOG_TAG, "Skipped, the server cannot take its time range: $description")
-        skipped++
-        if (skippedRecords.size < MAX_DESCRIBED) skippedRecords += description
     }
 
     private suspend fun post(type: SyncedType, packageName: String, encoded: List<String>): SyncOutcome.Failed? {
@@ -207,7 +200,6 @@ class SyncEngine(
     }
 
     private companion object {
-        const val MAX_DESCRIBED = 20
         const val MAX_RECORDS = 500
         const val MAX_BYTES = 4_000_000
 

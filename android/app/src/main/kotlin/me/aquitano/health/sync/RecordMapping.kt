@@ -152,15 +152,23 @@ internal fun Record.toIngestion(type: SyncedType, packageName: String): List<Ing
 
 /** When a record happened. [end] is null for a reading at one instant. */
 /**
- * Whether the server takes this record's time range. Health Connect returns stored records without
- * validating them, so a range can be empty or reversed. Step intervals and sleep sessions need a start
- * before the end, other records only an end that is not before the start.
+ * Whether the server takes this record's time range, compared at the millisecond precision it is sent with.
+ * Health Connect returns stored records without validating them, so a range can be empty or reversed.
+ * Step intervals need a start before the end, sleep sessions [lastsASecond], other records only an end
+ * that is not before the start.
  */
 internal fun Record.rangeAccepted(): Boolean {
     val span = span()
     val end = span.end ?: return true
-    return if (this is StepsRecord || this is SleepSessionRecord) span.start.isBefore(end) else !end.isBefore(span.start)
+    return when (this) {
+        is StepsRecord -> span.start.toEpochMilli() < end.toEpochMilli()
+        is SleepSessionRecord -> lastsASecond(span.start, end)
+        else -> end.toEpochMilli() >= span.start.toEpochMilli()
+    }
 }
+
+// The server stores sleep durations in whole seconds and refuses zero.
+private fun lastsASecond(start: Instant, end: Instant) = end.toEpochMilli() - start.toEpochMilli() >= 1000
 
 internal fun Record.rangeText(): String = span().let { "${it.start.iso()} to ${it.end?.iso()}" }
 
@@ -211,13 +219,18 @@ private fun BloodPressureRecord.bloodPressure(metricId: String, measuredAt: Stri
     return if (plausible) BloodPressure(metricId, measuredAt, systolic, diastolic) else null
 }
 
-// The client already rejects empty intervals and stages outside the session, which the backup importer filters.
+// Stored stages are not validated, and the server refuses the whole session for one outside it or shorter than
+// a second. Like the backup importer, keep the session and leave those stages out.
 private fun SleepSessionRecord.sleepSession(metricId: String) =
     SleepSession(
         providerRecordId = metricId,
         startAt = startTime.iso(),
         endAt = endTime.iso(),
-        stages = stages.map { SleepStage(sleepStageNames[it.stage] ?: "unknown", it.startTime.iso(), it.endTime.iso()) },
+        stages =
+            stages
+                .filter { it.startTime.toEpochMilli() >= startTime.toEpochMilli() && it.endTime.toEpochMilli() <= endTime.toEpochMilli() }
+                .filter { lastsASecond(it.startTime, it.endTime) }
+                .map { SleepStage(sleepStageNames[it.stage] ?: "unknown", it.startTime.iso(), it.endTime.iso()) },
     )
 
 /** The record's fields under the column names of a Health Connect backup, for the server's raw data point. */
