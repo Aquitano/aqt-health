@@ -65,7 +65,8 @@ class RecordMappingTest {
         val pressure =
             BloodPressureRecord(start, ZoneOffset.UTC, metadata, systolic = 121.6.millimetersOfMercury, diastolic = 79.4.millimetersOfMercury)
         val implausibleResting = RestingHeartRateRecord(start, ZoneOffset.UTC, 20, metadata)
-        val steps = StepsRecord(start, ZoneOffset.UTC, start.plusSeconds(900), ZoneOffset.UTC, 1200, metadata)
+        // Google's step records can be shorter than a second.
+        val steps = StepsRecord(start.plusMillis(200), ZoneOffset.UTC, start.plusMillis(580), ZoneOffset.UTC, 3, metadata)
         val at = "2026-12-19T17:00:00.000Z"
 
         assertEquals(
@@ -80,7 +81,7 @@ class RecordMappingTest {
         assertEquals(BloodPressure("blood-pressure:$id:metric", at, 122, 79), pressure.toIngestion(SyncedType.BLOOD_PRESSURE, "").last())
         assertEquals(1, implausibleResting.toIngestion(SyncedType.RESTING_HEART_RATE, "").size)
         assertEquals(
-            StepInterval("steps:$id:metric", at, "2026-12-19T17:15:00.000Z", 1200),
+            StepInterval("steps:$id:metric", "2026-12-19T17:00:00.200Z", "2026-12-19T17:00:00.580Z", 3),
             steps.toIngestion(SyncedType.STEPS, "").last(),
         )
     }

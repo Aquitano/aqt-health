@@ -52,6 +52,9 @@ data class SyncReport(
     val error: String? = null,
     /** Android stopped the run before it finished. The next run continues from the saved position. */
     val stopped: Boolean = false,
+    /** Records not sent because the server cannot take their time range, with the first few described. */
+    val skipped: Int = 0,
+    val skippedRecords: List<String> = emptyList(),
 )
 
 @Serializable

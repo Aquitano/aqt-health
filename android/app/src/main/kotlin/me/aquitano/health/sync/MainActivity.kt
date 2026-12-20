@@ -211,6 +211,15 @@ private fun LastRun(report: SyncReport) {
         report.stopped -> Text("Android stopped it before it finished. The next run continues from there.")
         else -> Text("Finished without errors.")
     }
+    if (report.skipped > 0) {
+        Text("${report.skipped} records skipped because the server cannot take their time range:")
+        Text(
+            report.skippedRecords.joinToString("\n"),
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

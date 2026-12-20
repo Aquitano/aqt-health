@@ -151,6 +151,19 @@ internal fun Record.toIngestion(type: SyncedType, packageName: String): List<Ing
 }
 
 /** When a record happened. [end] is null for a reading at one instant. */
+/**
+ * Whether the server takes this record's time range. Health Connect returns stored records without
+ * validating them, so a range can be empty or reversed. Step intervals and sleep sessions need a start
+ * before the end, other records only an end that is not before the start.
+ */
+internal fun Record.rangeAccepted(): Boolean {
+    val span = span()
+    val end = span.end ?: return true
+    return if (this is StepsRecord || this is SleepSessionRecord) span.start.isBefore(end) else !end.isBefore(span.start)
+}
+
+internal fun Record.rangeText(): String = span().let { "${it.start.iso()} to ${it.end?.iso()}" }
+
 private class Span(val start: Instant, val end: Instant?, val startOffset: ZoneOffset?, val endOffset: ZoneOffset?)
 
 // The client's IntervalRecord and InstantaneousRecord interfaces are internal, so each type is listed.

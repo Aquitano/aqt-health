@@ -14,6 +14,7 @@ fun SyncProgress.toData(at: Long): Data =
         "fullRead" to fullRead,
         "uploadedRecords" to uploadedRecords,
         "deletions" to deletions,
+        "skipped" to skipped,
     )
 
 private fun Data.toSyncProgress(): SyncProgress? {
@@ -25,6 +26,7 @@ private fun Data.toSyncProgress(): SyncProgress? {
         fullRead = getBoolean("fullRead", false),
         uploadedRecords = getInt("uploadedRecords", 0),
         deletions = getInt("deletions", 0),
+        skipped = getInt("skipped", 0),
     )
 }
 
@@ -45,10 +47,11 @@ fun syncStatus(works: List<WorkInfo>, nowMillis: Long, time: (Long) -> String): 
         val progress = running.progress.toSyncProgress() ?: return SyncStatus(running = true, "Starting sync")
         val step = if (progress.fullRead) "Reading every stored record" else "Reading changes since the last sync"
         val deletions = if (progress.deletions > 0) ", ${progress.deletions} deletions" else ""
+        val skipped = if (progress.skipped > 0) ", ${progress.skipped} skipped" else ""
         return SyncStatus(
             running = true,
             headline = "Syncing ${progress.type.label}, type ${progress.typeNumber} of ${progress.typeCount}",
-            detail = "$step. ${progress.uploadedRecords} records sent$deletions so far.",
+            detail = "$step. ${progress.uploadedRecords} records sent$deletions$skipped so far.",
             fraction = (progress.typeNumber - 1).toFloat() / progress.typeCount,
         )
     }

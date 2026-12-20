@@ -1,5 +1,6 @@
 package me.aquitano.health.sync
 
+import android.util.Log
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import java.security.MessageDigest
 import java.time.Clock
@@ -20,9 +21,13 @@ data class SyncProgress(
     val fullRead: Boolean,
     val uploadedRecords: Int,
     val deletions: Int,
+    /** Records the server cannot take, with the first few described for the report. */
+    val skipped: Int = 0,
+    val skippedRecords: List<String> = emptyList(),
 )
 
 private const val HEVY_PACKAGE = "com.hevy"
+private const val LOG_TAG = "AqtHealthSync"
 
 /**
  * Sends Health Connect records to the server. Each type first reads everything stored, then follows
@@ -42,18 +47,28 @@ class SyncEngine(
     private var typeNumber = 0
     private var typeCount = 0
     private var fullRead = false
+    private var skipped = 0
+    private val skippedRecords = mutableListOf<String>()
 
     /** [history] says whether Health Connect lets this app read records older than 30 days. */
     suspend fun sync(types: Collection<SyncedType>, history: Boolean): SyncOutcome {
         uploaded = 0
         deletions = 0
+        skipped = 0
+        skippedRecords.clear()
         this.history = history
         typeCount = types.size
+        val refused = mutableListOf<Pair<SyncedType, SyncOutcome.Failed>>()
         types.forEachIndexed { index, type ->
             typeNumber = index + 1
-            syncType(type)?.let { return it }
+            val failure = syncType(type) ?: return@forEachIndexed
+            if (failure.retryable) return failure
+            // A refused type keeps its cursor and is tried again next run, but must not hold back the others.
+            refused += type to failure
         }
-        return SyncOutcome.Done(uploaded, deletions)
+        val (_, first) = refused.firstOrNull() ?: return SyncOutcome.Done(uploaded, deletions)
+        val others = refused.drop(1).joinToString { it.first.label }
+        return if (others.isEmpty()) first else first.copy(reason = "${first.reason}\nThe server also refused: $others")
     }
 
     private suspend fun syncType(type: SyncedType): SyncOutcome.Failed? {
@@ -113,9 +128,14 @@ class SyncEngine(
     }
 
     private suspend fun report(type: SyncedType) =
-        onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions))
+        onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions, skipped, skippedRecords.toList()))
 
-    private suspend fun send(type: SyncedType, records: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
+    private suspend fun send(type: SyncedType, stored: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
+        val (records, unusable) = stored.partition { it.record.rangeAccepted() }
+        if (unusable.isNotEmpty()) {
+            unusable.forEach { skip(type, it) }
+            report(type)
+        }
         val byPackage = records.groupBy { it.packageName }
         // Recorded before the upload, so a deletion after an interrupted run still reaches this package's account.
         state.addPackages(type, byPackage.keys)
@@ -137,6 +157,13 @@ class SyncEngine(
         deletions += tombstones.size
         report(type)
         return null
+    }
+
+    private fun skip(type: SyncedType, stored: StoredRecord) {
+        val description = "${type.label} from ${stored.packageName}: ${stored.record.rangeText()}, id ${stored.record.metadata.id}"
+        Log.w(LOG_TAG, "Skipped, the server cannot take its time range: $description")
+        skipped++
+        if (skippedRecords.size < MAX_DESCRIBED) skippedRecords += description
     }
 
     private suspend fun post(type: SyncedType, packageName: String, encoded: List<String>): SyncOutcome.Failed? {
@@ -180,6 +207,7 @@ class SyncEngine(
     }
 
     private companion object {
+        const val MAX_DESCRIBED = 20
         const val MAX_RECORDS = 500
         const val MAX_BYTES = 4_000_000
 

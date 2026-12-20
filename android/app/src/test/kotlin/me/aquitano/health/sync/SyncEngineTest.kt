@@ -85,6 +85,19 @@ class SyncEngineTest {
         }
 
     @Test
+    fun `a type the server refuses does not hold back the others`() =
+        runTest {
+            val store = FakeStore(pages = listOf(listOf(weight("a", "com.fitbit"))))
+            api.refuse = "weight"
+
+            val outcome = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT, SyncedType.BODY_FAT), history = false)
+
+            assertEquals(false, (outcome as SyncOutcome.Failed).retryable)
+            assertEquals(Cursor.Initial("token-0", pageToken = null), state.cursors[SyncedType.WEIGHT])
+            assertEquals(Cursor.Incremental("token-1"), state.cursors[SyncedType.BODY_FAT])
+        }
+
+    @Test
     fun `an expired changes token reads everything again`() =
         runTest {
             state.cursors[SyncedType.WEIGHT] = Cursor.Incremental("stale")
@@ -114,9 +127,11 @@ class SyncEngineTest {
     private class RecordingApi : IngestionApi {
         val batches = mutableListOf<IngestionBatch>()
         var failAfter: Int? = null
+        var refuse: String? = null
 
         override suspend fun upload(batch: IngestionBatch): UploadResult {
             if (batches.size == failAfter) return UploadResult.RetryLater("offline")
+            if (batch.header.sourcePayload["dataType"]?.jsonPrimitive?.content == refuse) return UploadResult.Rejected(400, "")
             batches += batch
             return UploadResult.Stored
         }

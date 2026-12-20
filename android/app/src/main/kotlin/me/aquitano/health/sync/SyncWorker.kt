@@ -39,14 +39,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         setProgress(progress.toData(System.currentTimeMillis()))
                     }
                 } catch (stopped: CancellationException) {
-                    sent?.let { withContext(NonCancellable) { state.saveReport(SyncReport(Instant.now().iso(), it.uploadedRecords, it.deletions, stopped = true)) } }
+                    sent?.let { withContext(NonCancellable) { state.saveReport(it.report(error = null, stopped = true)) } }
                     throw stopped
                 }
-            val report =
-                when (outcome) {
-                    is SyncOutcome.Done -> SyncReport(Instant.now().iso(), outcome.uploadedRecords, outcome.deletions)
-                    is SyncOutcome.Failed -> SyncReport(Instant.now().iso(), sent?.uploadedRecords ?: 0, sent?.deletions ?: 0, outcome.reason)
-                }
+            val report = sent.report(error = (outcome as? SyncOutcome.Failed)?.reason)
             // Written under the lock and to the end, so a stop cannot leave an older run's report on screen.
             withContext(NonCancellable) { state.saveReport(report) }
             when {
@@ -78,6 +74,17 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 }
+
+private fun SyncProgress?.report(error: String?, stopped: Boolean = false) =
+    SyncReport(
+        finishedAt = Instant.now().iso(),
+        uploadedRecords = this?.uploadedRecords ?: 0,
+        deletions = this?.deletions ?: 0,
+        error = error,
+        stopped = stopped,
+        skipped = this?.skipped ?: 0,
+        skippedRecords = this?.skippedRecords.orEmpty(),
+    )
 
 object SyncSchedule {
     private const val PERIODIC = "health-connect-sync"
