@@ -149,6 +149,63 @@ class IngestionRouteTest : PostgresIntegrationTest() {
         }
 
     @Test
+    fun healthConnectDeletionsRemoveEachRecordType() =
+        testApplication {
+            val database = configureTestApplication()
+            val at = "2026-12-19T07:30:00.000Z"
+            val tables = listOf("record_details", "scalar_samples", "sleep_sessions", "blood_pressure_measurements")
+
+            fun batch(
+                id: String,
+                records: String,
+            ) = """
+                {"provider":"health_connect","providerInstanceId":"health-connect:com.example.watch","batchExternalId":"$id",
+                 "ingestedAt":"2026-12-20T09:00:00Z","sourcePayload":{},"records":[$records]}
+                """.trimIndent()
+
+            suspend fun post(body: String) =
+                client.post("/api/v2/ingestion/batches") {
+                    authorized()
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+
+            val stored =
+                post(
+                    batch(
+                        "records",
+                        """
+                        {"type":"data_point","providerRecordId":"heart-rate:aa","dataType":"heart-rate","startAt":"2026-12-19T08:00:00.000Z","endAt":"2026-12-19T08:01:00.000Z",
+                         "data":{"heart_rate_record_series_table":[{"epoch_millis":1797667230000,"beats_per_minute":61}]}},
+                        {"type":"sleep_session","providerRecordId":"sleep-session:bb:metric","startAt":"2026-12-19T00:00:00.000Z","endAt":"2026-12-19T07:00:00.000Z"},
+                        {"type":"scalar","providerRecordId":"weight:cc:metric","measuredAt":"$at","metricType":"weight","value":80.5},
+                        {"type":"scalar","providerRecordId":"resting-heart-rate:dd:metric","measuredAt":"$at","metricType":"heart_rate","value":52,"context":"resting"},
+                        {"type":"blood_pressure","providerRecordId":"blood-pressure:ee:metric","measuredAt":"$at","systolicMmhg":121,"diastolicMmhg":79}
+                        """.trimIndent(),
+                    ),
+                )
+            assertEquals(HttpStatusCode.Created, stored.status)
+            assertEquals(listOf(1, 3, 1, 1), tables.map { database.countRows(it) })
+
+            val deleted =
+                post(
+                    batch(
+                        "deletions",
+                        """
+                        {"type":"data_point_deletion","providerRecordId":"heart-rate:aa","dataType":"heart-rate","deletedAt":"2026-12-20T09:00:00.000Z"},
+                        {"type":"sleep_session_deletion","providerRecordId":"sleep-session:bb:metric","deletedAt":"2026-12-20T09:00:00.000Z"},
+                        {"type":"scalar_deletion","providerRecordId":"weight:cc:metric","metricType":"weight","deletedAt":"2026-12-20T09:00:00.000Z"},
+                        {"type":"scalar_deletion","providerRecordId":"resting-heart-rate:dd:metric","metricType":"heart_rate","context":"resting","deletedAt":"2026-12-20T09:00:00.000Z"},
+                        {"type":"blood_pressure_deletion","providerRecordId":"blood-pressure:ee:metric","deletedAt":"2026-12-20T09:00:00.000Z"}
+                        """.trimIndent(),
+                    ),
+                )
+
+            assertEquals(HttpStatusCode.Created, deleted.status)
+            assertEquals(listOf(0, 0, 0, 0), tables.map { database.countRows(it) })
+        }
+
+    @Test
     fun mixedBatchPersistsIngestionAndMetricRecords() =
         testApplication {
             val database = configureTestApplication()
