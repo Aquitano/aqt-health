@@ -1,0 +1,174 @@
+package me.aquitano.health.sync
+
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import java.security.MessageDigest
+import java.time.Clock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+sealed interface SyncOutcome {
+    data class Done(val uploadedRecords: Int, val deletions: Int) : SyncOutcome
+
+    data class Failed(val reason: String, val retryable: Boolean) : SyncOutcome
+}
+
+private const val HEVY_PACKAGE = "com.hevy"
+
+/**
+ * Sends Health Connect records to the server. Each type first reads everything stored, then follows
+ * the changes API. A cursor only moves after the server has stored the records it covers, so an
+ * interrupted run repeats work instead of losing it, and the server skips what it already has.
+ */
+class SyncEngine(
+    private val store: HealthStore,
+    private val state: SyncState,
+    private val api: IngestionApi,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    private var uploaded = 0
+    private var deletions = 0
+
+    suspend fun sync(types: Collection<SyncedType>): SyncOutcome {
+        uploaded = 0
+        deletions = 0
+        for (type in types) {
+            val failure = syncType(type)
+            if (failure != null) return failure
+        }
+        return SyncOutcome.Done(uploaded, deletions)
+    }
+
+    private suspend fun syncType(type: SyncedType): SyncOutcome.Failed? =
+        when (val cursor = state.cursor(type)) {
+            null -> readAll(type, Cursor.Initial(store.changesToken(type), pageToken = null))
+            is Cursor.Initial -> readAll(type, cursor)
+            is Cursor.Incremental -> followChanges(type, cursor.changesToken)
+        }
+
+    private suspend fun readAll(type: SyncedType, start: Cursor.Initial): SyncOutcome.Failed? {
+        var cursor = start
+        state.saveCursor(type, cursor)
+        while (true) {
+            val page =
+                try {
+                    store.readPage(type, cursor.pageToken)
+                } catch (expired: IllegalArgumentException) {
+                    // A page token kept across restarts can expire. Starting over only resends records.
+                    if (cursor.pageToken == null) throw expired
+                    state.saveCursor(type, null)
+                    return syncType(type)
+                }
+            send(type, page.records, deletedIds = emptyList())?.let { return it }
+            val next = page.nextPageToken
+            if (next == null) {
+                state.saveCursor(type, Cursor.Incremental(cursor.changesToken))
+                return null
+            }
+            cursor = cursor.copy(pageToken = next)
+            state.saveCursor(type, cursor)
+        }
+    }
+
+    private suspend fun followChanges(type: SyncedType, startToken: String): SyncOutcome.Failed? {
+        var token = startToken
+        while (true) {
+            val changes = store.changes(token)
+            if (changes.tokenExpired) {
+                state.saveCursor(type, null)
+                return syncType(type)
+            }
+            send(type, changes.upserted, changes.deletedIds)?.let { return it }
+            token = changes.nextToken
+            state.saveCursor(type, Cursor.Incremental(token))
+            if (!changes.hasMore) return null
+        }
+    }
+
+    private suspend fun send(type: SyncedType, records: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
+        val byPackage = records.groupBy { it.packageName }
+        for ((packageName, group) in byPackage) {
+            val encoded = group.flatMap { it.record.toIngestion(type, packageName) }.map { it.encode() }
+            post(type, packageName, encoded)?.let { return it }
+            uploaded += group.size
+        }
+        state.addPackages(type, byPackage.keys)
+        if (type == SyncedType.EXERCISE) rememberLatestHevyWorkout(byPackage[HEVY_PACKAGE].orEmpty())
+        val now = clock.instant()
+        val tombstones = deletedIds.mapNotNull { type.deletion(it, now)?.encode() }
+        if (tombstones.isEmpty()) return null
+        // Health Connect reports only the ID of a deleted record, so tell every app's account that wrote this type.
+        // The server ignores a deletion for a record it does not have.
+        for (packageName in state.packages(type)) {
+            post(type, packageName, tombstones)?.let { return it }
+        }
+        deletions += tombstones.size
+        return null
+    }
+
+    private suspend fun post(type: SyncedType, packageName: String, encoded: List<String>): SyncOutcome.Failed? {
+        for (records in encoded.chunkedBySize()) {
+            val header =
+                BatchHeader(
+                    providerInstanceId = providerInstanceId(packageName),
+                    batchExternalId = "health-connect-android:${type.dataType}:${digest(records)}",
+                    ingestedAt = clock.instant().iso(),
+                    sourcePayload =
+                        buildJsonObject {
+                            put("format", "health_connect_api")
+                            put("dataType", type.dataType)
+                        },
+                )
+            when (val result = api.upload(IngestionBatch(header, records))) {
+                UploadResult.Stored -> Unit
+                is UploadResult.Rejected ->
+                    return SyncOutcome.Failed("The server refused ${type.dataType} with HTTP ${result.status}: ${result.body}", retryable = false)
+                is UploadResult.RetryLater -> return SyncOutcome.Failed(result.reason, retryable = true)
+            }
+        }
+        return null
+    }
+
+    private suspend fun rememberLatestHevyWorkout(records: List<StoredRecord>) {
+        val latest = records.map { it.record as ExerciseSessionRecord }.maxByOrNull { it.startTime } ?: return
+        val known = state.hevyWorkout()
+        if (known != null && known.startAt >= latest.startTime.iso()) return
+        state.saveHevyWorkout(
+            HevyWorkout(
+                startAt = latest.startTime.iso(),
+                title = latest.title.orEmpty(),
+                segments = latest.segments.size,
+                withReps = latest.segments.count { it.repetitions > 0 },
+                withWeight = latest.segments.count { (it.weight?.inGrams ?: 0.0) > 0 },
+            ),
+        )
+    }
+
+    private companion object {
+        const val MAX_RECORDS = 500
+        const val MAX_BYTES = 4_000_000
+
+        /** Same limits as the CLI's backup import, well under the server's default 32 MiB request limit. */
+        fun List<String>.chunkedBySize(): List<List<String>> {
+            val chunks = mutableListOf<MutableList<String>>()
+            var bytes = 0
+            for (record in this) {
+                val size = record.length
+                val current = chunks.lastOrNull()
+                if (current == null || current.size >= MAX_RECORDS || bytes + size > MAX_BYTES) {
+                    chunks += mutableListOf(record)
+                    bytes = size
+                } else {
+                    current += record
+                    bytes += size
+                }
+            }
+            return chunks
+        }
+
+        fun digest(records: List<String>): String {
+            val sha = MessageDigest.getInstance("SHA-256")
+            records.forEach { sha.update(it.toByteArray()) }
+            return sha.digest().take(16).joinToString("") { "%02x".format(it) }
+        }
+    }
+}

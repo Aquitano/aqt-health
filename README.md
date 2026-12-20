@@ -293,6 +293,25 @@ The importer reads timestamped record tables with UUIDs. It keeps Android's orig
 
 Run the command again for each new backup. Repeating an unchanged batch is safe. A later backup can correct a record with the same UUID, including restoring a previous value. A step count of zero clears the earlier interval. A missing row leaves it in place. Android can change this backup format between releases.
 
+### Android sync app
+
+The app in [`android/`](android/) reads Health Connect on the phone every hour and sends new and changed records to `POST /api/v2/ingestion/batches`. It syncs workouts, steps, sleep, heart rate, resting heart rate, weight, height, body fat, bone mass, oxygen saturation, VO2 max, respiratory rate and blood pressure. It needs Android 14 or later.
+
+```bash
+cd android
+ANDROID_HOME=~/Android/Sdk ./gradlew testDebugUnitTest assembleDebug
+```
+
+Install `android/app/build/outputs/apk/debug/app-debug.apk` on the phone. Updates must be built with the same debug key, so build every release on the same machine. Open the app, enter the server URL and the owner's API key, and tap Save. Read-only agent keys cannot upload. Plain HTTP works only to a Tailscale host, such as a `*.ts.net` name, a `100.64.0.0/10` address or a MagicDNS short name. Other servers need HTTPS. Then tap Grant Health Connect access and allow every type, background reads and data older than 30 days.
+
+The first sync reads every stored record of each allowed type. Later syncs ask Health Connect for changes since the last one, and a run without changes sends no request, so it does not wake an on-demand server. Each type moves its position forward only after the server stores the batch. An interrupted run repeats records instead of losing them, and the server skips records it already has. Without the tailnet, the run fails and WorkManager retries it later.
+
+The app writes the same provider accounts and record IDs as the backup importer, so a backup import does not count a record twice. A backup has no set weight, though, so importing one after the app has synced replaces the weights the app sent for those workouts. The app reads older records itself, so stop importing backups once it runs.
+
+Deleting a workout or step record on the phone deletes it on the server. Health Connect reports only the ID of a deleted record, so the app sends the deletion to every app account that wrote that type. The server has no deletion records for the other types yet.
+
+Exercise segments carry Android's segment type, not the exercise name from Hevy. A barbell bench press arrives as `Bench press`, and an exercise Android has no type for arrives as `Weightlifting`. Set weight, set index and effort reach the server only when the writing app stores them and the phone supports them. The app shows whether the phone can store set weight and how many sets of the latest Hevy workout had reps and weight.
+
 ## Providers
 
 Run `aqt-health status` for connection states and the data types each account can read. `aqt-health sync <provider>` starts a background job and returns its ID. Check `aqt-health sync-job <provider> <id>` until `terminal` is true. Omit the ID for the latest job. A finished job can have errors, so check `status`, `errorCount` and `errorMessage`.
@@ -480,6 +499,6 @@ export AQT_HEALTH_TEST_DB_PASSWORD="aqt_health"
 ./gradlew check
 ```
 
-The CLI has its own checks: `bun run typecheck` and `bun test` in `cli/`.
+The CLI has its own checks: `bun run typecheck` and `bun test` in `cli/`. The Android app runs `./gradlew testDebugUnitTest lintDebug` in `android/` with `ANDROID_HOME` set.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions.

@@ -1,0 +1,133 @@
+package me.aquitano.health.sync
+
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Mass
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class SyncEngineTest {
+    private val clock = Clock.fixed(Instant.parse("2026-12-20T09:00:00Z"), ZoneOffset.UTC)
+    private val state = MemoryState()
+    private val api = RecordingApi()
+
+    private fun weight(id: String, packageName: String) =
+        StoredRecord(
+            WeightRecord(Instant.parse("2026-12-19T07:00:00Z"), ZoneOffset.UTC, Mass.kilograms(80.0), Metadata.manualEntryWithId(id)),
+            packageName,
+        )
+
+    @Test
+    fun `a first sync resumes from the last stored page after a failed upload`() =
+        runTest {
+            val store = FakeStore(pages = listOf(listOf(weight("a", "com.withings.wiscale2"), weight("b", "com.fitbit")), listOf(weight("c", "com.fitbit"))))
+            api.failAfter = 2
+
+            val failed = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+
+            assertEquals(SyncOutcome.Failed("offline", retryable = true), failed)
+            assertEquals(listOf("health-connect:com.withings.wiscale2", "health-connect:com.fitbit"), api.accounts())
+            assertEquals(Cursor.Initial("token-0", pageToken = "1"), state.cursors[SyncedType.WEIGHT])
+
+            api.failAfter = null
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+
+            assertEquals(SyncOutcome.Done(uploadedRecords = 1, deletions = 0), done)
+            assertEquals(listOf("weight:c", "weight:c:metric"), api.batches.last().recordIds())
+            assertEquals(Cursor.Incremental("token-0"), state.cursors[SyncedType.WEIGHT])
+        }
+
+    @Test
+    fun `no changes sends nothing and a deletion reaches every account that wrote the type`() =
+        runTest {
+            state.cursors[SyncedType.EXERCISE] = Cursor.Incremental("token-1")
+            state.packageSets[SyncedType.EXERCISE] = setOf("com.hevy", "com.google.android.apps.fitness")
+            val store = FakeStore(pages = emptyList())
+            store.changes["token-1"] = RecordChanges(emptyList(), emptyList(), "token-2", hasMore = false, tokenExpired = false)
+            store.changes["token-2"] = RecordChanges(emptyList(), listOf("dead-beef"), "token-3", hasMore = false, tokenExpired = false)
+
+            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE))
+            assertEquals(0, api.batches.size)
+
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE))
+
+            assertEquals(SyncOutcome.Done(uploadedRecords = 0, deletions = 1), done)
+            assertEquals(listOf("health-connect:com.hevy", "health-connect:com.google.android.apps.fitness"), api.accounts())
+            assertEquals(listOf("exercise-session:deadbeef"), api.batches.first().recordIds())
+            assertEquals(Cursor.Incremental("token-3"), state.cursors[SyncedType.EXERCISE])
+        }
+
+    @Test
+    fun `an expired changes token reads everything again`() =
+        runTest {
+            state.cursors[SyncedType.WEIGHT] = Cursor.Incremental("stale")
+            val store = FakeStore(pages = listOf(listOf(weight("a", "com.fitbit"))))
+            store.changes["stale"] = RecordChanges(emptyList(), emptyList(), "unused", hasMore = false, tokenExpired = true)
+
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+
+            assertEquals(SyncOutcome.Done(uploadedRecords = 1, deletions = 0), done)
+            assertEquals(Cursor.Incremental("token-0"), state.cursors[SyncedType.WEIGHT])
+        }
+
+    private class FakeStore(private val pages: List<List<StoredRecord>>) : HealthStore {
+        val changes = mutableMapOf<String, RecordChanges>()
+        private var tokens = 0
+
+        override suspend fun changesToken(type: SyncedType) = "token-${tokens++}"
+
+        override suspend fun changes(token: String) = changes.getValue(token)
+
+        override suspend fun readPage(type: SyncedType, pageToken: String?): RecordPage {
+            val index = pageToken?.toInt() ?: 0
+            return RecordPage(pages.getOrElse(index) { emptyList() }, (index + 1).takeIf { it < pages.size }?.toString())
+        }
+    }
+
+    private class RecordingApi : IngestionApi {
+        val batches = mutableListOf<IngestionBatch>()
+        var failAfter: Int? = null
+
+        override suspend fun upload(batch: IngestionBatch): UploadResult {
+            if (batches.size == failAfter) return UploadResult.RetryLater("offline")
+            batches += batch
+            return UploadResult.Stored
+        }
+
+        fun accounts() = batches.map { it.header.providerInstanceId }
+    }
+
+    private fun IngestionBatch.recordIds() =
+        records.map { Json.parseToJsonElement(it).jsonObject.getValue("providerRecordId").jsonPrimitive.content }
+
+    private class MemoryState : SyncState {
+        val cursors = mutableMapOf<SyncedType, Cursor>()
+        val packageSets = mutableMapOf<SyncedType, Set<String>>()
+        private var hevy: HevyWorkout? = null
+
+        override suspend fun cursor(type: SyncedType) = cursors[type]
+
+        override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
+            if (cursor == null) cursors.remove(type) else cursors[type] = cursor
+        }
+
+        override suspend fun packages(type: SyncedType) = packageSets[type].orEmpty()
+
+        override suspend fun addPackages(type: SyncedType, packages: Set<String>) {
+            packageSets[type] = packages(type) + packages
+        }
+
+        override suspend fun hevyWorkout() = hevy
+
+        override suspend fun saveHevyWorkout(workout: HevyWorkout) {
+            hevy = workout
+        }
+    }
+}
