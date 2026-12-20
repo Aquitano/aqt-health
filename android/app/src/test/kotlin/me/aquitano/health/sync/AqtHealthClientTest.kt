@@ -10,9 +10,9 @@ import org.junit.Test
 
 class AqtHealthClientTest {
     @Test
-    fun `plain HTTP is accepted only for MagicDNS names`() {
+    fun `only HTTPS URLs are accepted`() {
         assertEquals("https://health.example.org/base", parseServerUrl("https://health.example.org/base/").toString())
-        assertEquals("http://health.tail1234.ts.net:8080/", parseServerUrl("http://health.tail1234.ts.net:8080").toString())
+        assertNull(parseServerUrl("http://health.tail1234.ts.net:8080"))
         assertNull(parseServerUrl("http://health.example.org"))
         assertNull(parseServerUrl("http://100.101.102.103:8080"))
         assertNull(parseServerUrl("http://vps:8080"))

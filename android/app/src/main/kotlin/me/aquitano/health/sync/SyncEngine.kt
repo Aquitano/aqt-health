@@ -27,10 +27,13 @@ class SyncEngine(
 ) {
     private var uploaded = 0
     private var deletions = 0
+    private var history = false
 
-    suspend fun sync(types: Collection<SyncedType>): SyncOutcome {
+    /** [history] says whether Health Connect lets this app read records older than 30 days. */
+    suspend fun sync(types: Collection<SyncedType>, history: Boolean): SyncOutcome {
         uploaded = 0
         deletions = 0
+        this.history = history
         for (type in types) {
             val failure = syncType(type)
             if (failure != null) return failure
@@ -38,12 +41,18 @@ class SyncEngine(
         return SyncOutcome.Done(uploaded, deletions)
     }
 
-    private suspend fun syncType(type: SyncedType): SyncOutcome.Failed? =
-        when (val cursor = state.cursor(type)) {
-            null -> readAll(type, Cursor.Initial(store.changesToken(type), pageToken = null))
-            is Cursor.Initial -> readAll(type, cursor)
-            is Cursor.Incremental -> followChanges(type, cursor.changesToken)
+    private suspend fun syncType(type: SyncedType): SyncOutcome.Failed? {
+        val cursor = state.cursor(type)
+        if (cursor != null && history && !cursor.history) {
+            // Keeping the old changes token means deletions made before the grant still reach the server.
+            return readAll(type, Cursor.Initial(cursor.changesToken, pageToken = null, history = true))
         }
+        return when (cursor) {
+            null -> readAll(type, Cursor.Initial(store.changesToken(type), pageToken = null, history))
+            is Cursor.Initial -> readAll(type, cursor)
+            is Cursor.Incremental -> followChanges(type, cursor)
+        }
+    }
 
     private suspend fun readAll(type: SyncedType, start: Cursor.Initial): SyncOutcome.Failed? {
         var cursor = start
@@ -53,15 +62,14 @@ class SyncEngine(
                 try {
                     store.readPage(type, cursor.pageToken)
                 } catch (expired: IllegalArgumentException) {
-                    // A page token kept across restarts can expire. Starting over only resends records.
+                    // A page token kept across restarts can expire. Starting from the first page only resends records.
                     if (cursor.pageToken == null) throw expired
-                    state.saveCursor(type, null)
-                    return syncType(type)
+                    return readAll(type, cursor.copy(pageToken = null))
                 }
             send(type, page.records, deletedIds = emptyList())?.let { return it }
             val next = page.nextPageToken
             if (next == null) {
-                state.saveCursor(type, Cursor.Incremental(cursor.changesToken))
+                state.saveCursor(type, Cursor.Incremental(cursor.changesToken, cursor.history))
                 return null
             }
             cursor = cursor.copy(pageToken = next)
@@ -69,8 +77,8 @@ class SyncEngine(
         }
     }
 
-    private suspend fun followChanges(type: SyncedType, startToken: String): SyncOutcome.Failed? {
-        var token = startToken
+    private suspend fun followChanges(type: SyncedType, start: Cursor.Incremental): SyncOutcome.Failed? {
+        var token = start.changesToken
         while (true) {
             val changes = store.changes(token)
             if (changes.tokenExpired) {
@@ -79,7 +87,7 @@ class SyncEngine(
             }
             send(type, changes.upserted, changes.deletedIds)?.let { return it }
             token = changes.nextToken
-            state.saveCursor(type, Cursor.Incremental(token))
+            state.saveCursor(type, Cursor.Incremental(token, start.history))
             if (!changes.hasMore) return null
         }
     }

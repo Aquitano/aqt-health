@@ -54,9 +54,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val granted = client.permissionController.getGrantedPermissions()
         val types = SyncedType.entries.filter { it.readPermission in granted }
         if (types.isEmpty()) return SyncOutcome.Failed("Grant Health Connect access in the app first", retryable = false)
-        val progress = state.progress(url, history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted)
+        val history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
         return try {
-            SyncEngine(HealthConnectStore(client), progress, AqtHealthClient(url, settings.apiKey)).sync(types)
+            SyncEngine(HealthConnectStore(client), state.progress(url), AqtHealthClient(url, settings.apiKey)).sync(types, history)
         } catch (denied: SecurityException) {
             SyncOutcome.Failed("Health Connect refused a read. Allow background access in the app. ${denied.message}", retryable = false)
         } catch (error: Exception) {

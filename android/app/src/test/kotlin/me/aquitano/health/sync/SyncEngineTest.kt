@@ -1,5 +1,6 @@
 package me.aquitano.health.sync
 
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Mass
@@ -30,14 +31,14 @@ class SyncEngineTest {
             val store = FakeStore(pages = listOf(listOf(weight("a", "com.withings.wiscale2"), weight("b", "com.fitbit")), listOf(weight("c", "com.fitbit"))))
             api.failAfter = 2
 
-            val failed = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+            val failed = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT), history = false)
 
             assertEquals(SyncOutcome.Failed("offline", retryable = true), failed)
             assertEquals(listOf("health-connect:com.withings.wiscale2", "health-connect:com.fitbit"), api.accounts())
             assertEquals(Cursor.Initial("token-0", pageToken = "1"), state.cursors[SyncedType.WEIGHT])
 
             api.failAfter = null
-            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT), history = false)
 
             assertEquals(SyncOutcome.Done(uploadedRecords = 1, deletions = 0), done)
             assertEquals(listOf("weight:c", "weight:c:metric"), api.batches.last().recordIds())
@@ -53,15 +54,31 @@ class SyncEngineTest {
             store.changes["token-1"] = RecordChanges(emptyList(), emptyList(), "token-2", hasMore = false, tokenExpired = false)
             store.changes["token-2"] = RecordChanges(emptyList(), listOf("dead-beef"), "token-3", hasMore = false, tokenExpired = false)
 
-            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE))
+            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE), history = false)
             assertEquals(0, api.batches.size)
 
-            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE))
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.EXERCISE), history = false)
 
             assertEquals(SyncOutcome.Done(uploadedRecords = 0, deletions = 1), done)
             assertEquals(listOf("health-connect:com.hevy", "health-connect:com.google.android.apps.fitness"), api.accounts())
             assertEquals(listOf("exercise-session:deadbeef"), api.batches.first().recordIds())
             assertEquals(Cursor.Incremental("token-3"), state.cursors[SyncedType.EXERCISE])
+        }
+
+    @Test
+    fun `granting history access reads everything again and still sends deletions made before it`() =
+        runTest {
+            state.cursors[SyncedType.STEPS] = Cursor.Incremental("token-1")
+            state.packageSets[SyncedType.STEPS] = setOf("com.fitbit")
+            val steps = StepsRecord(Instant.parse("2025-01-01T08:00:00Z"), ZoneOffset.UTC, Instant.parse("2025-01-01T09:00:00Z"), ZoneOffset.UTC, 500, Metadata.manualEntryWithId("a"))
+            val store = FakeStore(pages = listOf(listOf(StoredRecord(steps, "com.fitbit"))))
+            store.changes["token-1"] = RecordChanges(emptyList(), listOf("dead-beef"), "token-2", hasMore = false, tokenExpired = false)
+
+            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
+            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
+
+            assertEquals(listOf(listOf("steps:a", "steps:a:metric"), listOf("steps:deadbeef:metric")), api.batches.map { it.recordIds() })
+            assertEquals(Cursor.Incremental("token-2", history = true), state.cursors[SyncedType.STEPS])
         }
 
     @Test
@@ -71,7 +88,7 @@ class SyncEngineTest {
             val store = FakeStore(pages = listOf(listOf(weight("a", "com.fitbit"))))
             store.changes["stale"] = RecordChanges(emptyList(), emptyList(), "unused", hasMore = false, tokenExpired = true)
 
-            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT))
+            val done = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT), history = false)
 
             assertEquals(SyncOutcome.Done(uploadedRecords = 1, deletions = 0), done)
             assertEquals(Cursor.Incremental("token-0"), state.cursors[SyncedType.WEIGHT])

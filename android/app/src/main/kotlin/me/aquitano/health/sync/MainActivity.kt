@@ -117,7 +117,7 @@ private fun SyncScreen(state: AppState) {
             value = url,
             onValueChange = { url = it },
             label = { Text("Server URL") },
-            supportingText = { Text("HTTPS, or HTTP to a Tailscale host such as http://health.tailnet.ts.net:8080") },
+            supportingText = { Text("HTTPS only, for example https://health.tailnet.ts.net") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth(),
@@ -132,7 +132,7 @@ private fun SyncScreen(state: AppState) {
             val key = apiKey.text.toString().trim()
             message =
                 when {
-                    parsed == null -> "Use an https:// URL, or http:// to a Tailscale host."
+                    parsed == null -> "Use an https:// URL."
                     key.isEmpty() -> "Enter the API key."
                     else -> {
                         scope.launch {

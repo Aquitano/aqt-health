@@ -31,14 +31,13 @@ fun interface IngestionApi {
 }
 
 /**
- * Accepts HTTPS anywhere, and plain HTTP only to a MagicDNS name, which resolves only while Tailscale
- * runs, so WireGuard encrypts the request. Returns null for anything else, so the API key never
- * travels in clear text.
+ * Accepts only HTTPS, so the API key never travels in clear text. Even a Tailscale name or address
+ * gets no exception, because off the tailnet it can resolve or route to another network.
  */
 fun parseServerUrl(text: String): HttpUrl? {
     val url = text.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
     if (url.query != null || url.fragment != null) return null
-    return url.takeIf { it.isHttps || it.host.endsWith(".ts.net") }
+    return url.takeIf { it.isHttps }
 }
 
 class AqtHealthClient(

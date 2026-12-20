@@ -18,15 +18,20 @@ import okhttp3.HttpUrl
 /** Where the sync of one record type stands. */
 @Serializable
 sealed interface Cursor {
+    val changesToken: String
+
+    /** Whether the full read could see records older than 30 days. */
+    val history: Boolean
+
     /** Reading all stored records page by page. [changesToken] was taken before the first page. */
     @Serializable
     @SerialName("initial")
-    data class Initial(val changesToken: String, val pageToken: String?) : Cursor
+    data class Initial(override val changesToken: String, val pageToken: String?, override val history: Boolean = false) : Cursor
 
     /** Following changes since [changesToken]. */
     @Serializable
     @SerialName("incremental")
-    data class Incremental(val changesToken: String) : Cursor
+    data class Incremental(override val changesToken: String, override val history: Boolean = false) : Cursor
 }
 
 /** The most recent Hevy workout the app has seen, to show whether Hevy writes sets to Health Connect. */
@@ -80,13 +85,10 @@ class AppState(context: Context) {
 
     suspend fun saveReport(report: SyncReport) = put(REPORT, SyncReport.serializer(), report)
 
-    /**
-     * Progress records what [server] has stored, so another URL starts over. Without history access Health Connect
-     * returns only the last 30 days, so gaining that access starts over too.
-     */
-    fun progress(server: HttpUrl, history: Boolean): SyncState = ServerProgress(if (history) "$server+history" else "$server")
+    /** Progress records what [server] has stored, so another URL starts over. */
+    fun progress(server: HttpUrl): SyncState = ServerProgress("$server")
 
-    private inner class ServerProgress(private val scope: String) : SyncState {
+    private inner class ServerProgress(private val server: String) : SyncState {
         override suspend fun cursor(type: SyncedType) = store.data.first().decode(cursorKey(type), Cursor.serializer())
 
         override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
@@ -104,9 +106,9 @@ class AppState(context: Context) {
 
         override suspend fun saveHevyWorkout(workout: HevyWorkout) = put(HEVY, HevyWorkout.serializer(), workout)
 
-        private fun cursorKey(type: SyncedType) = stringPreferencesKey("cursor.$scope.${type.dataType}")
+        private fun cursorKey(type: SyncedType) = stringPreferencesKey("cursor.${type.dataType}.$server")
 
-        private fun packagesKey(type: SyncedType) = stringSetPreferencesKey("packages.$scope.${type.dataType}")
+        private fun packagesKey(type: SyncedType) = stringSetPreferencesKey("packages.${type.dataType}.$server")
     }
 
     private fun <T> Preferences.decode(key: Preferences.Key<String>, serializer: KSerializer<T>): T? =
