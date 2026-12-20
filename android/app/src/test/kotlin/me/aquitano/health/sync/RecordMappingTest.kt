@@ -87,6 +87,19 @@ class RecordMappingTest {
     }
 
     @Test
+    fun `a deletion names every record the reading sent`() {
+        val resting = RestingHeartRateRecord(start, ZoneOffset.UTC, 52, metadata)
+        val sent = resting.toIngestion(SyncedType.RESTING_HEART_RATE, "")
+        val deleted = SyncedType.RESTING_HEART_RATE.deletions(metadata.id, start)
+
+        assertEquals(sent.map { it.providerRecordId }, deleted.map { it.providerRecordId })
+        val scalar = sent.last() as Scalar
+        assertEquals(ScalarDeletion(scalar.providerRecordId, scalar.metricType, scalar.context, "2026-12-19T17:00:00.000Z"), deleted.last())
+        // Heart rate samples ride in the data point, so deleting it removes them.
+        assertEquals(listOf("heart-rate:$id"), SyncedType.HEART_RATE.deletions(metadata.id, start).map { it.providerRecordId })
+    }
+
+    @Test
     fun `sleep stages use the backup importer's names`() {
         val sleep =
             SleepSessionRecord(

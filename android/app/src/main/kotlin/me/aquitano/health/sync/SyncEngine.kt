@@ -155,14 +155,14 @@ class SyncEngine(
         }
         if (type == SyncedType.EXERCISE) rememberLatestHevyWorkout(byPackage[HEVY_PACKAGE].orEmpty())
         val now = clock.instant()
-        val tombstones = deletedIds.mapNotNull { type.deletion(it, now)?.encode() }
+        val tombstones = deletedIds.flatMap { type.deletions(it, now) }.map { it.encode() }
         if (tombstones.isEmpty()) return null
         // Health Connect reports only the ID of a deleted record, so tell every app's account that wrote this type.
         // The server ignores a deletion for a record it does not have.
         for (packageName in state.packages(type)) {
             post(type, packageName, tombstones)?.let { return it }
         }
-        deletions += tombstones.size
+        deletions += deletedIds.size
         report(type)
         return null
     }

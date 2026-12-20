@@ -79,7 +79,8 @@ class SyncEngineTest {
             SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
             SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
 
-            assertEquals(listOf(listOf("steps:a", "steps:a:metric"), listOf("steps:deadbeef:metric"), listOf("steps:deadbeef:metric")), api.batches.map { it.recordIds() })
+            val deletion = listOf("steps:deadbeef", "steps:deadbeef:metric")
+            assertEquals(listOf(listOf("steps:a", "steps:a:metric"), deletion, deletion), api.batches.map { it.recordIds() })
             assertEquals(listOf("health-connect:com.fitbit", "health-connect:com.sec.android.app.shealth", "health-connect:com.fitbit"), api.accounts())
             assertEquals(Cursor.Incremental("token-2", history = true), state.cursors[SyncedType.STEPS])
         }
@@ -112,7 +113,7 @@ class SyncEngineTest {
 
             SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = false)
 
-            assertEquals(listOf(listOf("steps:again", "steps:again:metric"), listOf("steps:gone:metric")), api.batches.map { it.recordIds() })
+            assertEquals(listOf(listOf("steps:again", "steps:again:metric"), listOf("steps:gone", "steps:gone:metric")), api.batches.map { it.recordIds() })
         }
 
     @Test

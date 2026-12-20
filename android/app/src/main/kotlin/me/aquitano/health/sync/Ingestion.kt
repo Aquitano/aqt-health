@@ -76,6 +76,37 @@ data class WorkoutDeletion(
 ) : IngestionRecord
 
 @Serializable
+@SerialName("sleep_session_deletion")
+data class SleepSessionDeletion(
+    override val providerRecordId: String,
+    val deletedAt: String,
+) : IngestionRecord
+
+@Serializable
+@SerialName("blood_pressure_deletion")
+data class BloodPressureDeletion(
+    override val providerRecordId: String,
+    val deletedAt: String,
+) : IngestionRecord
+
+@Serializable
+@SerialName("data_point_deletion")
+data class DataPointDeletion(
+    override val providerRecordId: String,
+    val dataType: String,
+    val deletedAt: String,
+) : IngestionRecord
+
+@Serializable
+@SerialName("scalar_deletion")
+data class ScalarDeletion(
+    override val providerRecordId: String,
+    val metricType: String,
+    val context: String? = null,
+    val deletedAt: String,
+) : IngestionRecord
+
+@Serializable
 @SerialName("step_interval")
 data class StepInterval(
     override val providerRecordId: String,

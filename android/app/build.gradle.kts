@@ -14,8 +14,8 @@ android {
         // Health Connect ships with the platform from Android 14, so no separate app install is needed.
         minSdk = 34
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
     }
 
     buildFeatures {

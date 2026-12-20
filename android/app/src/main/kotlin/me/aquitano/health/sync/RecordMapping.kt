@@ -32,19 +32,19 @@ import kotlinx.serialization.json.putJsonObject
  * The Health Connect record types the app syncs. [dataType] matches the table names the CLI derives
  * from a Health Connect backup, so a backup import and a live sync write the same provider record IDs.
  */
-enum class SyncedType(val recordType: KClass<out Record>, val dataType: String) {
+enum class SyncedType(val recordType: KClass<out Record>, val dataType: String, private val metric: ScalarMetric? = null) {
     EXERCISE(ExerciseSessionRecord::class, "exercise-session"),
     STEPS(StepsRecord::class, "steps"),
     SLEEP(SleepSessionRecord::class, "sleep-session"),
     HEART_RATE(HeartRateRecord::class, "heart-rate"),
-    RESTING_HEART_RATE(RestingHeartRateRecord::class, "resting-heart-rate"),
-    WEIGHT(WeightRecord::class, "weight"),
-    HEIGHT(HeightRecord::class, "height"),
-    BODY_FAT(BodyFatRecord::class, "body-fat"),
-    BONE_MASS(BoneMassRecord::class, "bone-mass"),
-    OXYGEN_SATURATION(OxygenSaturationRecord::class, "oxygen-saturation"),
-    VO2_MAX(Vo2MaxRecord::class, "vo2-max"),
-    RESPIRATORY_RATE(RespiratoryRateRecord::class, "respiratory-rate"),
+    RESTING_HEART_RATE(RestingHeartRateRecord::class, "resting-heart-rate", ScalarMetric("heart_rate", context = "resting")),
+    WEIGHT(WeightRecord::class, "weight", ScalarMetric("weight")),
+    HEIGHT(HeightRecord::class, "height", ScalarMetric("height")),
+    BODY_FAT(BodyFatRecord::class, "body-fat", ScalarMetric("body_fat")),
+    BONE_MASS(BoneMassRecord::class, "bone-mass", ScalarMetric("bone_mass")),
+    OXYGEN_SATURATION(OxygenSaturationRecord::class, "oxygen-saturation", ScalarMetric("oxygen_saturation")),
+    VO2_MAX(Vo2MaxRecord::class, "vo2-max", ScalarMetric("vo2_max")),
+    RESPIRATORY_RATE(RespiratoryRateRecord::class, "respiratory-rate", ScalarMetric("respiratory_rate")),
     BLOOD_PRESSURE(BloodPressureRecord::class, "blood-pressure"),
     ;
 
@@ -54,14 +54,28 @@ enum class SyncedType(val recordType: KClass<out Record>, val dataType: String) 
 
     fun providerRecordId(recordId: String) = "$dataType:${backupUuid(recordId)}"
 
-    /** The server only accepts deletions for workouts and step intervals. */
-    fun deletion(recordId: String, deletedAt: Instant): IngestionRecord? =
-        when (this) {
-            EXERCISE -> WorkoutDeletion(providerRecordId(recordId), deletedAt.iso())
-            STEPS -> StepIntervalDeletion("${providerRecordId(recordId)}:metric", deletedAt.iso())
-            else -> null
-        }
+    internal fun scalar(metricId: String, measuredAt: String, value: Double) =
+        Scalar(metricId, measuredAt, checkNotNull(metric).type, value, metric.context)
+
+    /** Deletes what [toIngestion] sent for a record: a workout, or the data point and the record derived from it. */
+    fun deletions(recordId: String, deletedAt: Instant): List<IngestionRecord> {
+        val id = providerRecordId(recordId)
+        val at = deletedAt.iso()
+        if (this == EXERCISE) return listOf(WorkoutDeletion(id, at))
+        val metricId = "$id:metric"
+        val derived =
+            when (this) {
+                STEPS -> StepIntervalDeletion(metricId, at)
+                SLEEP -> SleepSessionDeletion(metricId, at)
+                BLOOD_PRESSURE -> BloodPressureDeletion(metricId, at)
+                else -> metric?.let { ScalarDeletion(metricId, it.type, it.context, at) }
+            }
+        return listOfNotNull(DataPointDeletion(id, dataType, at), derived)
+    }
 }
+
+/** The server metric a reading becomes. A deletion has to name it the same way. */
+data class ScalarMetric(val type: String, val context: String? = null)
 
 /** A backup stores the UUID as 16 big-endian bytes, which the CLI writes as lowercase hex. */
 internal fun backupUuid(recordId: String) = recordId.replace("-", "").lowercase()
@@ -129,19 +143,17 @@ internal fun Record.toIngestion(type: SyncedType, packageName: String): List<Ing
     }
     val startAt = span.start.iso()
     val endAt = span.end?.iso()
-    val scalar = { metricType: String, value: Double -> Scalar(metricId, startAt, metricType, value) }
+    val scalar = { value: Double -> type.scalar(metricId, startAt, value) }
     val derived: IngestionRecord? =
         when (this) {
-            is WeightRecord -> weight.inGrams.takeIf { it > 0 }?.let { scalar("weight", it / 1000) }
-            is HeightRecord -> height.inMeters.takeIf { it > 0 }?.let { scalar("height", it * 100) }
-            is BoneMassRecord -> mass.inGrams.takeIf { it > 0 }?.let { scalar("bone_mass", it / 1000) }
-            is BodyFatRecord -> percentage.value.takeIf { it in 0.0..100.0 }?.let { scalar("body_fat", it) }
-            is OxygenSaturationRecord ->
-                percentage.value.takeIf { it in 0.0..100.0 }?.let { scalar("oxygen_saturation", it) }
-            is Vo2MaxRecord -> vo2MillilitersPerMinuteKilogram.takeIf { it > 0 }?.let { scalar("vo2_max", it) }
-            is RespiratoryRateRecord -> rate.takeIf { it in 5.0..80.0 }?.let { scalar("respiratory_rate", it) }
-            is RestingHeartRateRecord ->
-                beatsPerMinute.takeIf { it in 25L..250L }?.let { scalar("heart_rate", it.toDouble()).copy(context = "resting") }
+            is WeightRecord -> weight.inGrams.takeIf { it > 0 }?.let { scalar(it / 1000) }
+            is HeightRecord -> height.inMeters.takeIf { it > 0 }?.let { scalar(it * 100) }
+            is BoneMassRecord -> mass.inGrams.takeIf { it > 0 }?.let { scalar(it / 1000) }
+            is BodyFatRecord -> percentage.value.takeIf { it in 0.0..100.0 }?.let { scalar(it) }
+            is OxygenSaturationRecord -> percentage.value.takeIf { it in 0.0..100.0 }?.let { scalar(it) }
+            is Vo2MaxRecord -> vo2MillilitersPerMinuteKilogram.takeIf { it > 0 }?.let { scalar(it) }
+            is RespiratoryRateRecord -> rate.takeIf { it in 5.0..80.0 }?.let { scalar(it) }
+            is RestingHeartRateRecord -> beatsPerMinute.takeIf { it in 25L..250L }?.let { scalar(it.toDouble()) }
             is BloodPressureRecord -> bloodPressure(metricId, startAt)
             is StepsRecord -> if (count == 0L) StepIntervalDeletion(metricId, startAt) else StepInterval(metricId, startAt, endTime.iso(), count)
             is SleepSessionRecord -> sleepSession(metricId)
