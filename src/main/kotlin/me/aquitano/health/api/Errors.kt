@@ -37,7 +37,7 @@ fun Application.configureErrorHandling() {
                 "Request validation failed",
                 logEvent = "request_validation_failed",
                 logFields = mapOf("fields" to cause.issues.map { it.field }),
-                details = cause.issues.map { ErrorDetail(field = it.field, code = it.code, message = it.message) },
+                details = cause.issues.map(ValidationIssue::toErrorDetail),
             )
         }
         exception<NotFoundException> { call, cause ->
@@ -151,6 +151,10 @@ data class ErrorDetail(
     )
     val code: String,
     val message: String,
+    @JsonSchema.Description("The ingestion record this issue belongs to, when it belongs to one.")
+    val providerRecordId: String? = null,
 )
+
+internal fun ValidationIssue.toErrorDetail() = ErrorDetail(field = field, code = code, message = message, providerRecordId = providerRecordId)
 
 private fun ApplicationCall.requestId(): String = callId ?: response.headers[HttpHeaders.XRequestId] ?: "unknown"

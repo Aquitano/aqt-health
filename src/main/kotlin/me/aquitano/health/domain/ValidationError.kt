@@ -4,6 +4,8 @@ data class ValidationIssue(
     val field: String,
     val code: String = ValidationIssueCodes.Required,
     val message: String = "is required",
+    /** The ingestion record the issue belongs to, so a client can find it in its source data. */
+    val providerRecordId: String? = null,
 )
 
 object ValidationIssueCodes {

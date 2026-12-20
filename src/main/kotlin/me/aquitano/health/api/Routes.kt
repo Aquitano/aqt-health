@@ -127,10 +127,14 @@ fun Application.configureRoutes(appConfig: AppConfig) {
                     bodyLimit { appConfig.ingestion.maxBodyBytes }
                 }
                 post {
+                    val params = call.queryParams()
+                    val skipInvalidRecords = params.boolean("skipInvalidRecords", default = false)
+                    params.rejectUnread()
                     val response =
                         ingestionService.ingestBatch(
                             request = call.receive<IngestionBatchRequest>(),
                             now = clock.instant(),
+                            skipInvalidRecords = skipInvalidRecords,
                         )
                     val status =
                         if (response.duplicateBatch) HttpStatusCode.OK else HttpStatusCode.Created
@@ -141,6 +145,13 @@ fun Application.configureRoutes(appConfig: AppConfig) {
                     summary = "Ingest a normalized health data batch"
                     description =
                         "Accepts a trusted normalized health data batch, stores the source payload for audit/reprocessing, writes structured metric tables, and treats repeated provider/batch identifiers idempotently. A duplicate batch returns 200 OK with `duplicateBatch=true`; a newly processed batch returns 201 Created."
+                    parameters {
+                        query("skipInvalidRecords") {
+                            description =
+                                "Store the valid records and list the invalid ones in `rejectedRecords` instead of refusing the whole batch. Problems with the batch itself, such as a duplicated providerRecordId, still refuse it."
+                            schema = booleanSchema(default = false, example = true)
+                        }
+                    }
                     jsonRequest<IngestionBatchRequest>(
                         descriptionText =
                             "Normalized ingestion batch. Fields are nullable at the transport layer where provider adapters may omit them, but validation enforces provider, providerInstanceId, batch identity, and record-specific required fields.",

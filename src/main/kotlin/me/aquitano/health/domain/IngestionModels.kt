@@ -23,6 +23,14 @@ data class ValidatedIngestionBatch(
     val ingestedAt: Instant,
     val sourcePayload: JsonElement,
     val records: List<NewIngestionRecord>,
+    val rejectedRecords: List<RejectedRecord> = emptyList(),
+)
+
+/** A record left out of a batch ingested with skipInvalidRecords, at its index in the request. */
+data class RejectedRecord(
+    val index: Int,
+    val providerRecordId: String?,
+    val issues: List<ValidationIssue>,
 )
 
 /** A validated record and the normalized JSON stored for it in ingestion_records. */
