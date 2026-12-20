@@ -69,7 +69,7 @@ class SyncEngineTest {
     fun `granting history access reads everything again and still sends deletions made before it`() =
         runTest {
             state.cursors[SyncedType.STEPS] = Cursor.Incremental("token-1")
-            state.packageSets[SyncedType.STEPS] = setOf("com.fitbit")
+            state.packageSets[SyncedType.STEPS] = setOf("com.sec.android.app.shealth")
             val steps = StepsRecord(Instant.parse("2025-01-01T08:00:00Z"), ZoneOffset.UTC, Instant.parse("2025-01-01T09:00:00Z"), ZoneOffset.UTC, 500, Metadata.manualEntryWithId("a"))
             val store = FakeStore(pages = listOf(listOf(StoredRecord(steps, "com.fitbit"))))
             store.changes["token-1"] = RecordChanges(emptyList(), listOf("dead-beef"), "token-2", hasMore = false, tokenExpired = false)
@@ -77,7 +77,8 @@ class SyncEngineTest {
             SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
             SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = true)
 
-            assertEquals(listOf(listOf("steps:a", "steps:a:metric"), listOf("steps:deadbeef:metric")), api.batches.map { it.recordIds() })
+            assertEquals(listOf(listOf("steps:a", "steps:a:metric"), listOf("steps:deadbeef:metric"), listOf("steps:deadbeef:metric")), api.batches.map { it.recordIds() })
+            assertEquals(listOf("health-connect:com.fitbit", "health-connect:com.sec.android.app.shealth", "health-connect:com.fitbit"), api.accounts())
             assertEquals(Cursor.Incremental("token-2", history = true), state.cursors[SyncedType.STEPS])
         }
 

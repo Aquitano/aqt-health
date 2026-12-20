@@ -55,7 +55,8 @@ class SyncEngine(
     }
 
     private suspend fun readAll(type: SyncedType, start: Cursor.Initial): SyncOutcome.Failed? {
-        var cursor = start
+        // Without history access a read can miss older records, so the cursor stops claiming it saw them.
+        var cursor = start.copy(history = start.history && history)
         state.saveCursor(type, cursor)
         while (true) {
             val page =
@@ -87,7 +88,7 @@ class SyncEngine(
             }
             send(type, changes.upserted, changes.deletedIds)?.let { return it }
             token = changes.nextToken
-            state.saveCursor(type, Cursor.Incremental(token, start.history))
+            state.saveCursor(type, Cursor.Incremental(token, start.history && history))
             if (!changes.hasMore) return null
         }
     }
