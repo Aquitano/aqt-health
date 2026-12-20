@@ -81,6 +81,44 @@ data class StepIntervalDeletion(
 ) : IngestionRecord()
 
 @Serializable
+@SerialName("sleep_session_deletion")
+data class SleepSessionDeletion(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+@Serializable
+@SerialName("blood_pressure_deletion")
+data class BloodPressureDeletion(
+    override val providerRecordId: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+/** Data points are matched on their ID and [dataType], so a deletion names both. */
+@Serializable
+@SerialName("data_point_deletion")
+data class DataPointDeletion(
+    override val providerRecordId: String,
+    val dataType: String,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+/** Scalars are matched on their ID, [metricType], [context] and [segment], so a deletion names them as the sample did. */
+@Serializable
+@SerialName("scalar_deletion")
+data class ScalarDeletion(
+    override val providerRecordId: String,
+    val metricType: String,
+    val context: String? = null,
+    val segment: String? = null,
+    @JsonSchema.Format("date-time")
+    val deletedAt: String,
+) : IngestionRecord()
+
+@Serializable
 @SerialName("data_point")
 data class DataPoint(
     override val providerRecordId: String,

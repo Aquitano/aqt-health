@@ -131,6 +131,10 @@ class GoogleHealthNormalizer(
             is ScalarSample -> copy(providerRecordId = id)
             is Workout -> copy(providerRecordId = id)
             is WorkoutDeletion -> copy(providerRecordId = id)
+            is SleepSessionDeletion -> copy(providerRecordId = id)
+            is BloodPressureDeletion -> copy(providerRecordId = id)
+            is DataPointDeletion -> copy(providerRecordId = id)
+            is ScalarDeletion -> copy(providerRecordId = id)
             is DataPoint -> copy(providerRecordId = id)
         }
 
