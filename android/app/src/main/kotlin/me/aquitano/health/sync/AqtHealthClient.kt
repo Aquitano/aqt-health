@@ -20,7 +20,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.coroutines.executeAsync
 
 sealed interface UploadResult {
-    data object Stored : UploadResult
+    /** The server stored the batch, leaving out the records described in [rejected]. */
+    data class Stored(val rejected: List<String> = emptyList()) : UploadResult
 
     /** The server refused the batch. Sending it again will not help. [summary] names the failing fields. */
     data class Rejected(val status: Int, val body: String, val summary: String? = null) : UploadResult
@@ -49,7 +50,8 @@ class AqtHealthClient(
     private val apiKey: String,
     private val http: OkHttpClient = defaultHttp,
 ) : IngestionApi {
-    private val endpoint = baseUrl.newBuilder().addPathSegments("api/v2/ingestion/batches").build()
+    // A server that predates the parameter ignores it and refuses a batch with an invalid record instead.
+    private val endpoint = baseUrl.newBuilder().addPathSegments("api/v2/ingestion/batches").addQueryParameter("skipInvalidRecords", "true").build()
 
     override suspend fun upload(batch: IngestionBatch): UploadResult {
         val request =
@@ -84,19 +86,26 @@ class AqtHealthClient(
 
     // A proxy in front of the API can answer 200 with a page of its own, so only the server's receipt counts.
     private fun receipt(status: Int, body: String): UploadResult {
-        val processed = runCatching { Json.parseToJsonElement(body).jsonObject["status"]?.jsonPrimitive?.content }.getOrNull()
-        return if (processed == "processed") UploadResult.Stored else UploadResult.Rejected(status, body.take(500))
+        val receipt = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
+        if (receipt?.get("status")?.jsonPrimitive?.contentOrNull != "processed") return UploadResult.Rejected(status, body.take(500))
+        return UploadResult.Stored((receipt["rejectedRecords"] as? JsonArray).orEmpty().map { rejectedRecord(it.jsonObject) })
     }
+
+    // {"index": 3, "providerRecordId": "steps:...:metric", "details": [{"field": ..., "message": ...}]}
+    private fun rejectedRecord(record: JsonObject): String {
+        val id = record["providerRecordId"]?.jsonPrimitive?.contentOrNull ?: "record ${record["index"]}"
+        val issues = (record["details"] as? JsonArray).orEmpty().joinToString("; ") { issue -> issue.jsonObject.fieldMessage() }
+        return "$id, $issues"
+    }
+
+    private fun JsonObject.fieldMessage() = listOfNotNull(this["field"], this["message"]).joinToString(" ") { it.jsonPrimitive.content }
 
     // The server answers {"error": {"message": ..., "details": [{"field": ..., "message": ...}]}}.
     private fun serverErrorSummary(body: String): String? {
         val error = runCatching { Json.parseToJsonElement(body).jsonObject["error"]?.jsonObject }.getOrNull() ?: return null
         val message = error["message"]?.jsonPrimitive?.contentOrNull ?: return null
         val fields =
-            (error["details"] as? JsonArray).orEmpty().take(3).mapNotNull { detail ->
-                val item = detail as? JsonObject ?: return@mapNotNull null
-                listOfNotNull(item["field"], item["message"]).joinToString(" ") { it.jsonPrimitive.content }
-            }
+            (error["details"] as? JsonArray).orEmpty().take(3).mapNotNull { detail -> (detail as? JsonObject)?.fieldMessage() }
         return (listOf(message) + fields).joinToString(". ")
     }
 

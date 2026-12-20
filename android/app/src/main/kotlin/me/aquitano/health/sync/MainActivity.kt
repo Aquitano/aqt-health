@@ -220,7 +220,7 @@ private fun LastRun(report: SyncReport) {
 @Composable
 private fun SkippedCard(skipped: List<String>, onClear: () -> Unit) {
     Section("Not sent") {
-        Text("The server cannot take the time range of these Health Connect records, so the sync leaves them out.")
+        Text("The server cannot take these Health Connect records, so the sync leaves them out. Newest first.")
         Text(
             skipped.asReversed().joinToString("\n"),
             style = MaterialTheme.typography.bodySmall,

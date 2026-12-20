@@ -21,7 +21,7 @@ data class SyncProgress(
     val fullRead: Boolean,
     val uploadedRecords: Int,
     val deletions: Int,
-    /** Records left out because the server cannot take their time range. [SyncState.addSkipped] keeps them. */
+    /** Records left out because the server cannot take them. [SyncState.addSkipped] keeps them. */
     val skipped: Int = 0,
 )
 
@@ -173,7 +173,12 @@ class SyncEngine(
                         },
                 )
             when (val result = api.upload(IngestionBatch(header, records))) {
-                UploadResult.Stored -> Unit
+                is UploadResult.Stored -> {
+                    val described = result.rejected.map { "${type.label} from $packageName, refused by the server: $it" }
+                    described.forEach { Log.w(LOG_TAG, "Skipped: $it") }
+                    state.addSkipped(described)
+                    skipped += described.size
+                }
                 is UploadResult.Rejected -> {
                     val summary = result.summary ?: "HTTP ${result.status}"
                     return SyncOutcome.Failed("The server refused ${type.label}: $summary\nHTTP ${result.status}: ${result.body}", retryable = false)

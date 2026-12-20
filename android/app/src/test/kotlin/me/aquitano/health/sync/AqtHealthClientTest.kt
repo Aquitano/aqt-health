@@ -49,7 +49,26 @@ class AqtHealthClientTest {
                 val batch = IngestionBatch(BatchHeader("health-connect:com.hevy", "batch-1", "2026-12-20T09:00:00.000Z", JsonObject(emptyMap())), listOf("{}"))
 
                 assertEquals(UploadResult.Rejected(200, "<html>Welcome to nginx</html>"), client.upload(batch))
-                assertEquals(UploadResult.Stored, client.upload(batch))
+                assertEquals(UploadResult.Stored(), client.upload(batch))
+            }
+        }
+
+    @Test
+    fun `asks the server to skip invalid records and reports the ones it left out`() =
+        runTest {
+            MockWebServer().use { server ->
+                val receipt =
+                    """{"batchId":7,"status":"processed","duplicateBatch":false,"rejectedRecords":[{"index":21,"providerRecordId":"steps:abc:metric",""" +
+                        """"details":[{"field":"records[21].startAt","code":"invalid_range","message":"must be before endAt"}]}]}"""
+                server.enqueue(MockResponse.Builder().code(201).body(receipt).build())
+                server.start()
+                val client = AqtHealthClient(server.url("/"), "secret")
+                val batch = IngestionBatch(BatchHeader("health-connect:com.fitbit", "batch-1", "2026-12-20T09:00:00.000Z", JsonObject(emptyMap())), listOf("{}"))
+
+                val result = client.upload(batch)
+
+                assertEquals("true", server.takeRequest().url.queryParameter("skipInvalidRecords"))
+                assertEquals(UploadResult.Stored(listOf("steps:abc:metric, records[21].startAt must be before endAt")), result)
             }
         }
 

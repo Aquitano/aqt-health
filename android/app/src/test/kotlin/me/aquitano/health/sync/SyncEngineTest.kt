@@ -133,7 +133,7 @@ class SyncEngineTest {
             if (batches.size == failAfter) return UploadResult.RetryLater("offline")
             if (batch.header.sourcePayload["dataType"]?.jsonPrimitive?.content == refuse) return UploadResult.Rejected(400, "")
             batches += batch
-            return UploadResult.Stored
+            return UploadResult.Stored()
         }
 
         fun accounts() = batches.map { it.header.providerInstanceId }
