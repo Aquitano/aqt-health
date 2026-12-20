@@ -52,4 +52,22 @@ class AqtHealthClientTest {
                 assertEquals(UploadResult.Stored, client.upload(batch))
             }
         }
+
+    @Test
+    fun `a refusal names the fields the server rejected`() =
+        runTest {
+            MockWebServer().use { server ->
+                val body =
+                    """{"error":{"code":"validation_failed","message":"Request validation failed",""" +
+                        """"details":[{"field":"records[0].steps","code":"out_of_range","message":"must be greater than 0"}]}}"""
+                server.enqueue(MockResponse.Builder().code(400).body(body).build())
+                server.start()
+                val client = AqtHealthClient(server.url("/"), "secret")
+                val batch = IngestionBatch(BatchHeader("health-connect:com.fitbit", "batch-1", "2026-12-20T09:00:00.000Z", JsonObject(emptyMap())), listOf("{}"))
+
+                val result = client.upload(batch) as UploadResult.Rejected
+
+                assertEquals("Request validation failed. records[0].steps must be greater than 0", result.summary)
+            }
+        }
 }

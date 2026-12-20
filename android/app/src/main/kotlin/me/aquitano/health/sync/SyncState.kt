@@ -50,6 +50,8 @@ data class SyncReport(
     val uploadedRecords: Int,
     val deletions: Int,
     val error: String? = null,
+    /** Android stopped the run before it finished. The next run continues from the saved position. */
+    val stopped: Boolean = false,
 )
 
 @Serializable
@@ -88,28 +90,36 @@ class AppState(context: Context) {
     /** Progress records what [server] has stored, so another URL starts over. */
     fun progress(server: HttpUrl): SyncState = ServerProgress("$server")
 
-    private inner class ServerProgress(private val server: String) : SyncState {
-        override suspend fun cursor(type: SyncedType) = store.data.first().decode(cursorKey(type), Cursor.serializer())
-
-        override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
-            if (cursor == null) store.edit { it.remove(cursorKey(type)) } else put(cursorKey(type), Cursor.serializer(), cursor)
+    /** Where each record type stands with [server], the URL as saved in the settings. */
+    fun cursors(server: String): Flow<Map<SyncedType, Cursor>> =
+        store.data.map { prefs ->
+            SyncedType.entries.mapNotNull { type -> prefs.decode(cursorKey(type, server), Cursor.serializer())?.let { type to it } }.toMap()
         }
 
-        override suspend fun packages(type: SyncedType) = store.data.first()[packagesKey(type)].orEmpty()
+    private inner class ServerProgress(private val server: String) : SyncState {
+        override suspend fun cursor(type: SyncedType) = store.data.first().decode(cursorKey(type, server), Cursor.serializer())
+
+        override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
+            val key = cursorKey(type, server)
+            if (cursor == null) store.edit { it.remove(key) } else put(key, Cursor.serializer(), cursor)
+        }
+
+        override suspend fun packages(type: SyncedType) = store.data.first()[packagesKey(type, server)].orEmpty()
 
         override suspend fun addPackages(type: SyncedType, packages: Set<String>) {
             if (packages.isEmpty()) return
-            store.edit { it[packagesKey(type)] = it[packagesKey(type)].orEmpty() + packages }
+            val key = packagesKey(type, server)
+            store.edit { it[key] = it[key].orEmpty() + packages }
         }
 
         override suspend fun hevyWorkout() = hevy.first()
 
         override suspend fun saveHevyWorkout(workout: HevyWorkout) = put(HEVY, HevyWorkout.serializer(), workout)
-
-        private fun cursorKey(type: SyncedType) = stringPreferencesKey("cursor.${type.dataType}.$server")
-
-        private fun packagesKey(type: SyncedType) = stringSetPreferencesKey("packages.${type.dataType}.$server")
     }
+
+    private fun cursorKey(type: SyncedType, server: String) = stringPreferencesKey("cursor.${type.dataType}.$server")
+
+    private fun packagesKey(type: SyncedType, server: String) = stringSetPreferencesKey("packages.${type.dataType}.$server")
 
     private fun <T> Preferences.decode(key: Preferences.Key<String>, serializer: KSerializer<T>): T? =
         this[key]?.let { ingestionJson.decodeFromString(serializer, it) }

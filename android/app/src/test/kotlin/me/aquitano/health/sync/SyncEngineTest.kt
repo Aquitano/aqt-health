@@ -30,10 +30,12 @@ class SyncEngineTest {
         runTest {
             val store = FakeStore(pages = listOf(listOf(weight("a", "com.withings.wiscale2"), weight("b", "com.fitbit")), listOf(weight("c", "com.fitbit"))))
             api.failAfter = 2
+            val progress = mutableListOf<SyncProgress>()
 
-            val failed = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT), history = false)
+            val failed = SyncEngine(store, state, api, clock) { progress += it }.sync(listOf(SyncedType.WEIGHT), history = false)
 
             assertEquals(SyncOutcome.Failed("offline", retryable = true), failed)
+            assertEquals(SyncProgress(SyncedType.WEIGHT, 1, 1, fullRead = true, uploadedRecords = 2, deletions = 0), progress.last())
             assertEquals(listOf("health-connect:com.withings.wiscale2", "health-connect:com.fitbit"), api.accounts())
             assertEquals(Cursor.Initial("token-0", pageToken = "1"), state.cursors[SyncedType.WEIGHT])
 

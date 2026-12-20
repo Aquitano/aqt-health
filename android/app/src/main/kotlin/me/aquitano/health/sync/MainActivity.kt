@@ -1,11 +1,14 @@
 package me.aquitano.health.sync
 
+import android.content.Intent
+import android.health.connect.HealthConnectManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,12 +19,15 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,19 +39,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
-import androidx.work.WorkInfo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -64,23 +74,23 @@ private val localTime = DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(Zon
 
 private fun String.local() = localTime.format(Instant.parse(this))
 
+private fun Long.local() = localTime.format(Instant.ofEpochMilli(this))
+
+private const val BACKGROUND = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+private const val HISTORY = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+
 @Composable
 private fun SyncScreen(state: AppState) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val report by state.report.collectAsState(initial = null)
     val hevy by state.hevy.collectAsState(initial = null)
     val saved by state.settings.collectAsState(initial = null)
-    var url by rememberSaveable { mutableStateOf("") }
-    val apiKey = rememberTextFieldState()
-    var message by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        state.settings.first()?.let {
-            url = it.url
-            apiKey.setTextAndPlaceCursorAtEnd(it.apiKey)
-            SyncSchedule.ensurePeriodic(context)
-        }
-    }
+    val cursors by remember(saved?.url) { saved?.url?.let(state::cursors) ?: flowOf(emptyMap()) }.collectAsState(initial = emptyMap())
+    val works by remember {
+        WorkManager.getInstance(context).getWorkInfosFlow(WorkQuery.fromUniqueWorkNames(SyncSchedule.names))
+    }.collectAsState(initial = emptyList())
+    val status = syncStatus(works, System.currentTimeMillis()) { it.local() }
+    LaunchedEffect(Unit) { if (state.settings.first() != null) SyncSchedule.ensurePeriodic(context) }
 
     val available = remember { HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE }
     val client = remember { if (available) HealthConnectClient.getOrCreate(context) else null }
@@ -91,28 +101,161 @@ private fun SyncScreen(state: AppState) {
         remember {
             SyncedType.entries.map { it.readPermission }.toSet() +
                 listOfNotNull(
-                    HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
-                        .takeIf { featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) },
-                    HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
-                        .takeIf { featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) },
+                    BACKGROUND.takeIf { featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) },
+                    HISTORY.takeIf { featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) },
                 )
         }
-    var granted by remember { mutableStateOf(emptySet<String>()) }
+    var granted by remember { mutableStateOf<Set<String>?>(null) }
     val permissions =
         rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted = it }
-    LaunchedEffect(client) { client?.let { granted = it.permissionController.getGrantedPermissions() } }
-    val syncing by remember {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(SyncSchedule.NOW)
-            .map { infos -> infos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED } }
-    }.collectAsState(initial = false)
+    // Access can change in the Health Connect settings while the app is in the background.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(client, lifecycle) {
+        val healthConnect = client ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { granted = healthConnect.permissionController.getGrantedPermissions() }
+    }
+    val allowed = SyncedType.entries.filter { it.readPermission in granted.orEmpty() }
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
 
     Column(
-        Modifier.safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
+        Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("AQT Health Sync", style = MaterialTheme.typography.headlineSmall)
-        Text("Sends Health Connect data to your AQT Health server every hour.")
+        Text("Sends Health Connect data to your AQT Health server every hour. Version $version.")
+        SyncCard(status, report, cursors, allowed, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
+        if (client == null) {
+            Text("Health Connect is not available on this phone.", color = MaterialTheme.colorScheme.error)
+        } else {
+            AccessCard(
+                granted = granted,
+                requested = requested,
+                setWeight = featureAvailable(HealthConnectFeatures.FEATURE_EXERCISE_SESSION_IMPROVEMENTS),
+                onGrant = { permissions.launch(requested) },
+                // After two denials Android stops showing the permission dialog, so offer the settings page too.
+                onOpenSettings = {
+                    context.startActivity(
+                        Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS).putExtra(Intent.EXTRA_PACKAGE_NAME, context.packageName),
+                    )
+                },
+            )
+        }
+        ServerCard(state)
+        Section("Hevy check") {
+            Text(
+                hevy?.let {
+                    "Latest Hevy workout, ${it.title.ifBlank { "untitled" }} on ${it.startAt.local()}: " +
+                        "${it.segments} sets, ${it.withReps} with reps, ${it.withWeight} with weight"
+                } ?: "No Hevy workout synced yet",
+            )
+        }
+    }
+}
 
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SyncCard(
+    status: SyncStatus,
+    report: SyncReport?,
+    cursors: Map<SyncedType, Cursor>,
+    allowed: List<SyncedType>,
+    canSync: Boolean,
+    onSync: () -> Unit,
+) {
+    Section("Sync") {
+        Text(status.headline, style = MaterialTheme.typography.bodyLarge)
+        if (status.running) {
+            val fraction = status.fraction
+            if (fraction == null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        status.detail?.let { Text(it) }
+        if (allowed.isNotEmpty()) {
+            val pending = allowed.filter { cursors[it] !is Cursor.Incremental }
+            Text(
+                if (pending.isEmpty()) {
+                    "First full read finished for all ${allowed.size} allowed types."
+                } else {
+                    "First full read finished for ${allowed.size - pending.size} of ${allowed.size} allowed types. " +
+                        "Still to read: ${pending.joinToString { it.label }}."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(onClick = onSync, enabled = canSync) { Text(if (status.running) "Syncing" else "Sync now") }
+        report?.let { LastRun(it) }
+    }
+}
+
+@Composable
+private fun LastRun(report: SyncReport) {
+    val deletions = if (report.deletions > 0) ", ${report.deletions} deletions" else ""
+    Text("Last run ${report.finishedAt.local()}: ${report.uploadedRecords} records sent$deletions", style = MaterialTheme.typography.titleSmall)
+    val error = report.error
+    when {
+        error != null -> {
+            Text(error.substringBefore('\n'), color = MaterialTheme.colorScheme.error)
+            val raw = error.substringAfter('\n', missingDelimiterValue = "")
+            if (raw.isNotBlank()) {
+                Text(raw, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        report.stopped -> Text("Android stopped it before it finished. The next run continues from there.")
+        else -> Text("Finished without errors.")
+    }
+}
+
+@Composable
+private fun AccessCard(granted: Set<String>?, requested: Set<String>, setWeight: Boolean, onGrant: () -> Unit, onOpenSettings: () -> Unit) {
+    Section("Health Connect access") {
+        val missing = granted?.let { requested - it }
+        when {
+            missing == null -> Text("Checking access")
+            missing.isEmpty() -> {
+                Text("All ${requested.size} permissions the app asks for are granted.")
+                OutlinedButton(onClick = {}, enabled = false) { Text("All access granted") }
+            }
+            else -> {
+                val types = SyncedType.entries.filter { it.readPermission in missing }
+                if (types.isNotEmpty()) Text("Not allowed: ${types.joinToString { it.label }}.")
+                if (BACKGROUND in missing) {
+                    Text("Background reads are off, so the hourly sync cannot read Health Connect.", color = MaterialTheme.colorScheme.error)
+                }
+                if (HISTORY in missing) Text("Data older than 30 days is not readable.")
+                Button(onClick = onGrant) { Text("Grant access") }
+                TextButton(onClick = onOpenSettings) { Text("Open Health Connect settings") }
+            }
+        }
+        Text("This phone can store set weight: ${yesNo(setWeight)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ServerCard(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var url by rememberSaveable { mutableStateOf("") }
+    val apiKey = rememberTextFieldState()
+    var message by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        state.settings.first()?.let {
+            url = it.url
+            apiKey.setTextAndPlaceCursorAtEnd(it.apiKey)
+        }
+    }
+    Section("Server") {
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
@@ -144,33 +287,6 @@ private fun SyncScreen(state: AppState) {
                 }
         }) { Text("Save") }
         message?.let { Text(it) }
-
-        if (client == null) {
-            Text("Health Connect is not available on this phone.", color = MaterialTheme.colorScheme.error)
-        } else {
-            val readable = SyncedType.entries.count { it.readPermission in granted }
-            val background = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in granted
-            val history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
-            Text("Health Connect access: $readable of ${SyncedType.entries.size} data types")
-            Text("Background reads: ${yesNo(background)}. Older than 30 days: ${yesNo(history)}.")
-            OutlinedButton(onClick = { permissions.launch(requested) }) { Text("Grant Health Connect access") }
-            val setWeight = featureAvailable(HealthConnectFeatures.FEATURE_EXERCISE_SESSION_IMPROVEMENTS)
-            Text("This phone can store set weight: ${yesNo(setWeight)}")
-        }
-
-        Button(onClick = { SyncSchedule.now(context) }, enabled = saved != null && !syncing) {
-            Text(if (syncing) "Syncing" else "Sync now")
-        }
-        report?.let {
-            Text("Last sync ${it.finishedAt.local()}: ${it.uploadedRecords} records sent, ${it.deletions} deletions")
-            it.error?.let { error -> Text(error, color = MaterialTheme.colorScheme.error) }
-        }
-        Text(
-            hevy?.let {
-                "Latest Hevy workout, ${it.title.ifBlank { "untitled" }} on ${it.startAt.local()}: " +
-                    "${it.segments} sets, ${it.withReps} with reps, ${it.withWeight} with weight"
-            } ?: "No Hevy workout synced yet",
-        )
     }
 }
 

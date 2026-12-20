@@ -50,6 +50,8 @@ enum class SyncedType(val recordType: KClass<out Record>, val dataType: String) 
 
     val readPermission: String get() = HealthPermission.getReadPermission(recordType)
 
+    val label: String get() = dataType.replace('-', ' ')
+
     fun providerRecordId(recordId: String) = "$dataType:${backupUuid(recordId)}"
 
     /** The server only accepts deletions for workouts and step intervals. */

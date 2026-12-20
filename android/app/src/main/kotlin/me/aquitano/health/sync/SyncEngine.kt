@@ -12,6 +12,16 @@ sealed interface SyncOutcome {
     data class Failed(val reason: String, val retryable: Boolean) : SyncOutcome
 }
 
+/** Where a running sync stands. Health Connect has no record counts, so there is no total. */
+data class SyncProgress(
+    val type: SyncedType,
+    val typeNumber: Int,
+    val typeCount: Int,
+    val fullRead: Boolean,
+    val uploadedRecords: Int,
+    val deletions: Int,
+)
+
 private const val HEVY_PACKAGE = "com.hevy"
 
 /**
@@ -24,19 +34,23 @@ class SyncEngine(
     private val state: SyncState,
     private val api: IngestionApi,
     private val clock: Clock = Clock.systemUTC(),
+    private val onProgress: suspend (SyncProgress) -> Unit = {},
 ) {
     private var uploaded = 0
     private var deletions = 0
     private var history = false
+    private var typeNumber = 0
+    private var typeCount = 0
 
     /** [history] says whether Health Connect lets this app read records older than 30 days. */
     suspend fun sync(types: Collection<SyncedType>, history: Boolean): SyncOutcome {
         uploaded = 0
         deletions = 0
         this.history = history
-        for (type in types) {
-            val failure = syncType(type)
-            if (failure != null) return failure
+        typeCount = types.size
+        types.forEachIndexed { index, type ->
+            typeNumber = index + 1
+            syncType(type)?.let { return it }
         }
         return SyncOutcome.Done(uploaded, deletions)
     }
@@ -58,6 +72,7 @@ class SyncEngine(
         // Without history access a read can miss older records, so the cursor stops claiming it saw them.
         var cursor = start.copy(history = start.history && history)
         state.saveCursor(type, cursor)
+        report(type, fullRead = true)
         while (true) {
             val page =
                 try {
@@ -68,6 +83,7 @@ class SyncEngine(
                     return readAll(type, cursor.copy(pageToken = null))
                 }
             send(type, page.records, deletedIds = emptyList())?.let { return it }
+            report(type, fullRead = true)
             val next = page.nextPageToken
             if (next == null) {
                 state.saveCursor(type, Cursor.Incremental(cursor.changesToken, cursor.history))
@@ -80,6 +96,7 @@ class SyncEngine(
 
     private suspend fun followChanges(type: SyncedType, start: Cursor.Incremental): SyncOutcome.Failed? {
         var token = start.changesToken
+        report(type, fullRead = false)
         while (true) {
             val changes = store.changes(token)
             if (changes.tokenExpired) {
@@ -87,11 +104,15 @@ class SyncEngine(
                 return syncType(type)
             }
             send(type, changes.upserted, changes.deletedIds)?.let { return it }
+            report(type, fullRead = false)
             token = changes.nextToken
             state.saveCursor(type, Cursor.Incremental(token, start.history && history))
             if (!changes.hasMore) return null
         }
     }
+
+    private suspend fun report(type: SyncedType, fullRead: Boolean) =
+        onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions))
 
     private suspend fun send(type: SyncedType, records: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
         val byPackage = records.groupBy { it.packageName }
@@ -130,8 +151,10 @@ class SyncEngine(
                 )
             when (val result = api.upload(IngestionBatch(header, records))) {
                 UploadResult.Stored -> Unit
-                is UploadResult.Rejected ->
-                    return SyncOutcome.Failed("The server refused ${type.dataType} with HTTP ${result.status}: ${result.body}", retryable = false)
+                is UploadResult.Rejected -> {
+                    val summary = result.summary ?: "HTTP ${result.status}"
+                    return SyncOutcome.Failed("The server refused ${type.label}: $summary\nHTTP ${result.status}: ${result.body}", retryable = false)
+                }
                 is UploadResult.RetryLater -> return SyncOutcome.Failed(result.reason, retryable = true)
             }
         }
