@@ -86,12 +86,13 @@ class SyncEngine(
 
     private suspend fun send(type: SyncedType, records: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
         val byPackage = records.groupBy { it.packageName }
+        // Recorded before the upload, so a deletion after an interrupted run still reaches this package's account.
+        state.addPackages(type, byPackage.keys)
         for ((packageName, group) in byPackage) {
             val encoded = group.flatMap { it.record.toIngestion(type, packageName) }.map { it.encode() }
             post(type, packageName, encoded)?.let { return it }
             uploaded += group.size
         }
-        state.addPackages(type, byPackage.keys)
         if (type == SyncedType.EXERCISE) rememberLatestHevyWorkout(byPackage[HEVY_PACKAGE].orEmpty())
         val now = clock.instant()
         val tombstones = deletedIds.mapNotNull { type.deletion(it, now)?.encode() }

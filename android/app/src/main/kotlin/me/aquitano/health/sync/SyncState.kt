@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.HttpUrl
 
 /** Where the sync of one record type stands. */
 @Serializable
@@ -67,8 +68,8 @@ interface SyncState {
 
 private val Context.store: DataStore<Preferences> by preferencesDataStore("sync")
 
-/** Settings, cursors and reports in the app's private DataStore. Backups are off, so the API key stays on the phone. */
-class AppState(context: Context) : SyncState {
+/** Settings, reports and sync progress in the app's private DataStore. Backups are off, so the API key stays on the phone. */
+class AppState(context: Context) {
     private val store = context.applicationContext.store
 
     val settings: Flow<ServerSettings?> = store.data.map { it.decode(SETTINGS, ServerSettings.serializer()) }
@@ -79,22 +80,34 @@ class AppState(context: Context) : SyncState {
 
     suspend fun saveReport(report: SyncReport) = put(REPORT, SyncReport.serializer(), report)
 
-    override suspend fun cursor(type: SyncedType) = store.data.first().decode(cursorKey(type), Cursor.serializer())
+    /**
+     * Progress records what [server] has stored, so another URL starts over. Without history access Health Connect
+     * returns only the last 30 days, so gaining that access starts over too.
+     */
+    fun progress(server: HttpUrl, history: Boolean): SyncState = ServerProgress(if (history) "$server+history" else "$server")
 
-    override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
-        if (cursor == null) store.edit { it.remove(cursorKey(type)) } else put(cursorKey(type), Cursor.serializer(), cursor)
+    private inner class ServerProgress(private val scope: String) : SyncState {
+        override suspend fun cursor(type: SyncedType) = store.data.first().decode(cursorKey(type), Cursor.serializer())
+
+        override suspend fun saveCursor(type: SyncedType, cursor: Cursor?) {
+            if (cursor == null) store.edit { it.remove(cursorKey(type)) } else put(cursorKey(type), Cursor.serializer(), cursor)
+        }
+
+        override suspend fun packages(type: SyncedType) = store.data.first()[packagesKey(type)].orEmpty()
+
+        override suspend fun addPackages(type: SyncedType, packages: Set<String>) {
+            if (packages.isEmpty()) return
+            store.edit { it[packagesKey(type)] = it[packagesKey(type)].orEmpty() + packages }
+        }
+
+        override suspend fun hevyWorkout() = hevy.first()
+
+        override suspend fun saveHevyWorkout(workout: HevyWorkout) = put(HEVY, HevyWorkout.serializer(), workout)
+
+        private fun cursorKey(type: SyncedType) = stringPreferencesKey("cursor.$scope.${type.dataType}")
+
+        private fun packagesKey(type: SyncedType) = stringSetPreferencesKey("packages.$scope.${type.dataType}")
     }
-
-    override suspend fun packages(type: SyncedType) = store.data.first()[packagesKey(type)].orEmpty()
-
-    override suspend fun addPackages(type: SyncedType, packages: Set<String>) {
-        if (packages.isEmpty()) return
-        store.edit { it[packagesKey(type)] = it[packagesKey(type)].orEmpty() + packages }
-    }
-
-    override suspend fun hevyWorkout() = hevy.first()
-
-    override suspend fun saveHevyWorkout(workout: HevyWorkout) = put(HEVY, HevyWorkout.serializer(), workout)
 
     private fun <T> Preferences.decode(key: Preferences.Key<String>, serializer: KSerializer<T>): T? =
         this[key]?.let { ingestionJson.decodeFromString(serializer, it) }
@@ -102,10 +115,6 @@ class AppState(context: Context) : SyncState {
     private suspend fun <T> put(key: Preferences.Key<String>, serializer: KSerializer<T>, value: T) {
         store.edit { it[key] = ingestionJson.encodeToString(serializer, value) }
     }
-
-    private fun cursorKey(type: SyncedType) = stringPreferencesKey("cursor.${type.dataType}")
-
-    private fun packagesKey(type: SyncedType) = stringSetPreferencesKey("packages.${type.dataType}")
 
     private companion object {
         val SETTINGS = stringPreferencesKey("settings")

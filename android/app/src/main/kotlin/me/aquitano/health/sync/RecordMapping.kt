@@ -141,7 +141,7 @@ internal fun Record.toIngestion(type: SyncedType, packageName: String): List<Ing
             is RestingHeartRateRecord ->
                 beatsPerMinute.takeIf { it in 25L..250L }?.let { scalar("heart_rate", it.toDouble()).copy(context = "resting") }
             is BloodPressureRecord -> bloodPressure(metricId, startAt)
-            is StepsRecord -> StepInterval(metricId, startAt, endTime.iso(), count)
+            is StepsRecord -> if (count == 0L) StepIntervalDeletion(metricId, startAt) else StepInterval(metricId, startAt, endTime.iso(), count)
             is SleepSessionRecord -> sleepSession(metricId)
             else -> null
         }

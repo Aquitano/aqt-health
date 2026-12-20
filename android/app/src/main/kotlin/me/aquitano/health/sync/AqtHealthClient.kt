@@ -5,6 +5,9 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,18 +30,15 @@ fun interface IngestionApi {
     suspend fun upload(batch: IngestionBatch): UploadResult
 }
 
-private val tailnetIpv4 = Regex("""100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}""")
-
 /**
- * Accepts HTTPS anywhere, and plain HTTP only to a Tailscale host, whose traffic WireGuard already
- * encrypts. Returns null for anything else, so the API key never travels in clear text.
+ * Accepts HTTPS anywhere, and plain HTTP only to a MagicDNS name, which resolves only while Tailscale
+ * runs, so WireGuard encrypts the request. Returns null for anything else, so the API key never
+ * travels in clear text.
  */
 fun parseServerUrl(text: String): HttpUrl? {
     val url = text.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
     if (url.query != null || url.fragment != null) return null
-    val host = url.host
-    val tailnet = host.endsWith(".ts.net") || tailnetIpv4.matches(host) || '.' !in host
-    return url.takeIf { it.isHttps || tailnet }
+    return url.takeIf { it.isHttps || it.host.endsWith(".ts.net") }
 }
 
 class AqtHealthClient(
@@ -65,7 +65,7 @@ class AqtHealthClient(
             http.newCall(request).execute().use { response ->
                 val body = { response.body.string().take(500) }
                 when {
-                    response.isSuccessful -> UploadResult.Stored
+                    response.isSuccessful -> receipt(response.code, response.body.string())
                     response.code >= 500 -> UploadResult.RetryLater("HTTP ${response.code}: ${body()}")
                     else -> UploadResult.Rejected(response.code, body())
                 }
@@ -79,6 +79,12 @@ class AqtHealthClient(
             }
         }
 
+    // A proxy in front of the API can answer 200 with a page of its own, so only the server's receipt counts.
+    private fun receipt(status: Int, body: String): UploadResult {
+        val processed = runCatching { Json.parseToJsonElement(body).jsonObject["status"]?.jsonPrimitive?.content }.getOrNull()
+        return if (processed == "processed") UploadResult.Stored else UploadResult.Rejected(status, body.take(500))
+    }
+
     private companion object {
         const val RECONNECT_RETRIES = 2
         const val RECONNECT_DELAY_MS = 2_000L
@@ -88,7 +94,6 @@ class AqtHealthClient(
         val defaultHttp: OkHttpClient =
             OkHttpClient.Builder()
                 .followRedirects(false)
-                .followSslRedirects(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()

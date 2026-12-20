@@ -2,6 +2,7 @@ package me.aquitano.health.sync
 
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -26,8 +27,11 @@ private val syncLock = Mutex()
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val state = AppState(applicationContext)
-        val settings = state.settings.first() ?: return Result.success()
-        val outcome = syncLock.withLock { sync(state, settings) }
+        val outcome =
+            syncLock.withLock {
+                val settings = state.settings.first() ?: return Result.success()
+                sync(state, settings)
+            }
         val report =
             when (outcome) {
                 is SyncOutcome.Done -> SyncReport(Instant.now().iso(), outcome.uploadedRecords, outcome.deletions)
@@ -50,8 +54,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val granted = client.permissionController.getGrantedPermissions()
         val types = SyncedType.entries.filter { it.readPermission in granted }
         if (types.isEmpty()) return SyncOutcome.Failed("Grant Health Connect access in the app first", retryable = false)
+        val progress = state.progress(url, history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted)
         return try {
-            SyncEngine(HealthConnectStore(client), state, AqtHealthClient(url, settings.apiKey)).sync(types)
+            SyncEngine(HealthConnectStore(client), progress, AqtHealthClient(url, settings.apiKey)).sync(types)
         } catch (denied: SecurityException) {
             SyncOutcome.Failed("Health Connect refused a read. Allow background access in the app. ${denied.message}", retryable = false)
         } catch (error: Exception) {

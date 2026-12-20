@@ -10,13 +10,12 @@ import org.junit.Test
 
 class AqtHealthClientTest {
     @Test
-    fun `plain HTTP is accepted only for tailnet hosts`() {
+    fun `plain HTTP is accepted only for MagicDNS names`() {
         assertEquals("https://health.example.org/base", parseServerUrl("https://health.example.org/base/").toString())
         assertEquals("http://health.tail1234.ts.net:8080/", parseServerUrl("http://health.tail1234.ts.net:8080").toString())
-        assertEquals("http://100.101.102.103:8080/", parseServerUrl("http://100.101.102.103:8080").toString())
-        assertEquals("http://vps:8080/", parseServerUrl("http://vps:8080").toString())
         assertNull(parseServerUrl("http://health.example.org"))
-        assertNull(parseServerUrl("http://100.200.1.1"))
+        assertNull(parseServerUrl("http://100.101.102.103:8080"))
+        assertNull(parseServerUrl("http://vps:8080"))
         assertNull(parseServerUrl("https://health.example.org/?key=1"))
     }
 
@@ -36,6 +35,21 @@ class AqtHealthClientTest {
                 assertEquals("Bearer secret", request.headers["Authorization"])
                 assertEquals(UploadResult.Rejected(302, ""), result)
                 assertEquals(1, server.requestCount)
+            }
+        }
+
+    @Test
+    fun `only the server's receipt counts as stored`() =
+        runTest {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse.Builder().code(200).body("<html>Welcome to nginx</html>").build())
+                server.enqueue(MockResponse.Builder().code(201).body("""{"batchId":7,"status":"processed","duplicateBatch":false}""").build())
+                server.start()
+                val client = AqtHealthClient(server.url("/"), "secret")
+                val batch = IngestionBatch(BatchHeader("health-connect:com.hevy", "batch-1", "2026-12-20T09:00:00.000Z", JsonObject(emptyMap())), listOf("{}"))
+
+                assertEquals(UploadResult.Rejected(200, "<html>Welcome to nginx</html>"), client.upload(batch))
+                assertEquals(UploadResult.Stored, client.upload(batch))
             }
         }
 }
