@@ -23,11 +23,11 @@ sealed interface UploadResult {
     /** The server stored the batch, leaving out the records described in [rejected]. */
     data class Stored(val rejected: List<String> = emptyList()) : UploadResult
 
-    /** The server refused the batch. Sending it again will not help. [summary] names the failing fields. */
+    /** The server answered with an error, so the batch waits for the next run. [summary] names the failing fields. */
     data class Rejected(val status: Int, val body: String, val summary: String? = null) : UploadResult
 
-    /** No answer or a server error, for example while the phone is off the tailnet. */
-    data class RetryLater(val reason: String) : UploadResult
+    /** No answer, for example while the phone is off the tailnet. */
+    data class Unreachable(val reason: String) : UploadResult
 }
 
 /** Sends ingestion batches to the AQT Health API. */
@@ -69,15 +69,11 @@ class AqtHealthClient(
         try {
             http.newCall(request).executeAsync().use { response ->
                 val body = response.body.string()
-                when {
-                    response.isSuccessful -> receipt(response.code, body)
-                    response.code >= 500 -> UploadResult.RetryLater("HTTP ${response.code}: ${body.take(500)}")
-                    else -> UploadResult.Rejected(response.code, body.take(500), serverErrorSummary(body))
-                }
+                if (response.isSuccessful) receipt(response.code, body) else UploadResult.Rejected(response.code, body.take(500), serverErrorSummary(body))
             }
         } catch (error: IOException) {
             if (retriesLeft == 0) {
-                UploadResult.RetryLater("${baseUrl.host}: ${error.message ?: error::class.simpleName}")
+                UploadResult.Unreachable("${baseUrl.host}: ${error.message ?: error::class.simpleName}")
             } else {
                 delay(RECONNECT_DELAY_MS)
                 send(request, retriesLeft - 1)

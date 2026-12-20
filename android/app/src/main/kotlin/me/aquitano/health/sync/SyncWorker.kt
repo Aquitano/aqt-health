@@ -3,7 +3,6 @@ package me.aquitano.health.sync
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
-import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -45,32 +44,29 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val report = sent.report(error = (outcome as? SyncOutcome.Failed)?.reason)
             // Written under the lock and to the end, so a stop cannot leave an older run's report on screen.
             withContext(NonCancellable) { state.saveReport(report) }
-            when {
-                outcome is SyncOutcome.Failed && outcome.retryable -> Result.retry()
-                outcome is SyncOutcome.Failed -> Result.failure()
-                else -> Result.success()
-            }
+            // No retry: WorkManager backs a periodic retry off for hours, and the next hourly run tries again anyway.
+            if (outcome is SyncOutcome.Failed) Result.failure() else Result.success()
         }
     }
 
     private suspend fun sync(state: AppState, settings: ServerSettings, onProgress: suspend (SyncProgress) -> Unit): SyncOutcome {
-        val url = parseServerUrl(settings.url) ?: return SyncOutcome.Failed("The server URL is not valid", retryable = false)
+        val url = parseServerUrl(settings.url) ?: return SyncOutcome.Failed("The server URL is not valid")
         if (HealthConnectClient.getSdkStatus(applicationContext) != HealthConnectClient.SDK_AVAILABLE) {
-            return SyncOutcome.Failed("Health Connect is not available on this phone", retryable = false)
+            return SyncOutcome.Failed("Health Connect is not available on this phone")
         }
         val client = HealthConnectClient.getOrCreate(applicationContext)
         val granted = client.permissionController.getGrantedPermissions()
         val types = SyncedType.entries.filter { it.readPermission in granted }
-        if (types.isEmpty()) return SyncOutcome.Failed("Grant Health Connect access in the app first", retryable = false)
+        if (types.isEmpty()) return SyncOutcome.Failed("Grant Health Connect access in the app first")
         val history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
         return try {
             val api = AqtHealthClient(url, settings.apiKey)
             SyncEngine(HealthConnectStore(client), state.progress(url), api, onProgress = onProgress).sync(types, history)
         } catch (denied: SecurityException) {
-            SyncOutcome.Failed("Health Connect refused a read. Allow background access in the app. ${denied.message}", retryable = false)
+            SyncOutcome.Failed("Health Connect refused a read. Allow background access in the app. ${denied.message}")
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            SyncOutcome.Failed("${error::class.simpleName}: ${error.message}", retryable = true)
+            SyncOutcome.Failed("${error::class.simpleName}: ${error.message}")
         }
     }
 }
@@ -99,12 +95,12 @@ object SyncSchedule {
         val request =
             PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.HOURS)
                 .setConstraints(online)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
                 .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
+        // UPDATE keeps the schedule but applies a changed request, which KEEP never would after an app update.
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
-    /** Replaces an on-demand run still waiting, for example in a retry backoff. The screen disables this while one runs. */
+    /** Replaces an on-demand run still waiting, for example for the network. The screen disables this while one runs. */
     fun now(context: Context) {
         val request =
             OneTimeWorkRequestBuilder<SyncWorker>()

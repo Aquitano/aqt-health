@@ -1,6 +1,7 @@
 package me.aquitano.health.sync
 
 import android.util.Log
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import java.security.MessageDigest
 import java.time.Clock
@@ -10,7 +11,8 @@ import kotlinx.serialization.json.put
 sealed interface SyncOutcome {
     data class Done(val uploadedRecords: Int, val deletions: Int) : SyncOutcome
 
-    data class Failed(val reason: String, val retryable: Boolean) : SyncOutcome
+    /** [serverUnreachable] ends the run, since the remaining types could not be sent either. */
+    data class Failed(val reason: String, val serverUnreachable: Boolean = false) : SyncOutcome
 }
 
 /** Where a running sync stands. Health Connect has no record counts, so there is no total. */
@@ -55,18 +57,29 @@ class SyncEngine(
         skipped = 0
         this.history = history
         typeCount = types.size
-        val refused = mutableListOf<Pair<SyncedType, SyncOutcome.Failed>>()
+        val failed = mutableListOf<Pair<SyncedType, SyncOutcome.Failed>>()
         types.forEachIndexed { index, type ->
             typeNumber = index + 1
-            val failure = syncType(type) ?: return@forEachIndexed
-            if (failure.retryable) return failure
-            // A refused type keeps its cursor and is tried again next run, but must not hold back the others.
-            refused += type to failure
+            val failure = syncTypeOrFail(type) ?: return@forEachIndexed
+            if (failure.serverUnreachable) return failure
+            // A failed type keeps its cursor and is tried again next run, but must not hold back the others.
+            failed += type to failure
         }
-        val (_, first) = refused.firstOrNull() ?: return SyncOutcome.Done(uploaded, deletions)
-        val others = refused.drop(1).joinToString { it.first.label }
-        return if (others.isEmpty()) first else first.copy(reason = "${first.reason}\nThe server also refused: $others")
+        val (_, first) = failed.firstOrNull() ?: return SyncOutcome.Done(uploaded, deletions)
+        val others = failed.drop(1).joinToString { it.first.label }
+        return if (others.isEmpty()) first else first.copy(reason = "${first.reason}\nAlso not synced: $others")
     }
+
+    // A record Health Connect cannot convert makes every read of its page throw, so the type stops there.
+    // A missing permission applies to every type and keeps the worker's own message.
+    private suspend fun syncTypeOrFail(type: SyncedType): SyncOutcome.Failed? =
+        try {
+            syncType(type)
+        } catch (error: Exception) {
+            if (error is CancellationException || error is SecurityException) throw error
+            Log.w(LOG_TAG, "Reading ${type.label} failed", error)
+            SyncOutcome.Failed("Reading ${type.label} from Health Connect failed: ${error::class.simpleName}: ${error.message}")
+        }
 
     private suspend fun syncType(type: SyncedType): SyncOutcome.Failed? {
         val cursor = state.cursor(type)
@@ -88,14 +101,7 @@ class SyncEngine(
         fullRead = true
         report(type)
         while (true) {
-            val page =
-                try {
-                    store.readPage(type, cursor.pageToken)
-                } catch (expired: IllegalArgumentException) {
-                    // A page token kept across restarts can expire. Starting from the first page only resends records.
-                    if (cursor.pageToken == null) throw expired
-                    return readAll(type, cursor.copy(pageToken = null))
-                }
+            val page = store.readPage(type, cursor.pageToken)
             send(type, page.records, deletedIds = emptyList())?.let { return it }
             val next = page.nextPageToken
             if (next == null) {
@@ -117,7 +123,9 @@ class SyncEngine(
                 state.saveCursor(type, null)
                 return syncType(type)
             }
-            send(type, changes.upserted, changes.deletedIds)?.let { return it }
+            // A record deleted and written again under the same ID within one page is listed as both, and exists now.
+            val upserted = changes.upserted.mapTo(hashSetOf()) { it.record.metadata.id }
+            send(type, changes.upserted, changes.deletedIds.distinct().filterNot { it in upserted })?.let { return it }
             token = changes.nextToken
             state.saveCursor(type, Cursor.Incremental(token, start.history && history))
             if (!changes.hasMore) return null
@@ -181,9 +189,9 @@ class SyncEngine(
                 }
                 is UploadResult.Rejected -> {
                     val summary = result.summary ?: "HTTP ${result.status}"
-                    return SyncOutcome.Failed("The server refused ${type.label}: $summary\nHTTP ${result.status}: ${result.body}", retryable = false)
+                    return SyncOutcome.Failed("The server did not store ${type.label}: $summary\nHTTP ${result.status}: ${result.body}")
                 }
-                is UploadResult.RetryLater -> return SyncOutcome.Failed(result.reason, retryable = true)
+                is UploadResult.Unreachable -> return SyncOutcome.Failed(result.reason, serverUnreachable = true)
             }
         }
         return null

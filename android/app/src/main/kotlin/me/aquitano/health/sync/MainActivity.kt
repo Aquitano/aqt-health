@@ -1,7 +1,10 @@
 package me.aquitano.health.sync
 
+import android.app.usage.UsageStatsManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -115,6 +118,8 @@ private fun SyncScreen(state: AppState) {
         val healthConnect = client ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { granted = healthConnect.permissionController.getGrantedPermissions() }
     }
+    var limit by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { limit = backgroundLimit(context) } }
     val allowed = SyncedType.entries.filter { it.readPermission in granted.orEmpty() }
     // A type read without history access still needs its backfill once that access is granted.
     val history = HISTORY in granted.orEmpty()
@@ -127,7 +132,7 @@ private fun SyncScreen(state: AppState) {
     ) {
         Text("AQT Health Sync", style = MaterialTheme.typography.headlineSmall)
         Text("Sends Health Connect data to your AQT Health server every hour. Version $version.")
-        SyncCard(status, report, allowed.size, unread, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
+        SyncCard(status, report, limit, allowed.size, unread, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
         if (skipped.isNotEmpty()) SkippedCard(skipped) { scope.launch { state.clearSkipped() } }
         if (client == null) {
             Text("Health Connect is not available on this phone.", color = MaterialTheme.colorScheme.error)
@@ -167,6 +172,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 private fun SyncCard(
     status: SyncStatus,
     report: SyncReport?,
+    limit: String?,
     allowed: Int,
     unread: List<SyncedType>,
     canSync: Boolean,
@@ -183,6 +189,7 @@ private fun SyncCard(
             }
         }
         status.detail?.let { Text(it) }
+        limit?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (allowed > 0) {
             Text(
                 if (unread.isEmpty()) {
@@ -215,6 +222,27 @@ private fun LastRun(report: SyncReport) {
         else -> Text("Finished without errors.")
     }
     if (report.skipped > 0) Text("${report.skipped} records left out, listed under Not sent.")
+}
+
+// Android runs background work less often the less an app is opened, which is the usual cause of long gaps.
+private fun backgroundLimit(context: Context): String {
+    val bucket = context.getSystemService(UsageStatsManager::class.java).appStandbyBucket
+    val name =
+        when (bucket) {
+            UsageStatsManager.STANDBY_BUCKET_ACTIVE -> return "Android runs the hourly sync on time while the app is in use."
+            UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "working set"
+            UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "frequent"
+            UsageStatsManager.STANDBY_BUCKET_RARE -> "rare"
+            UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "restricted"
+            else -> return "Android does not limit this app's background work."
+        }
+    val unrestricted =
+        if (context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) {
+            ""
+        } else {
+            " Setting the app's battery use to Unrestricted in Android settings should lift the limit, and this line shows whether it did."
+        }
+    return "Android limits this app's background work (standby bucket: $name), so syncs can be hours apart.$unrestricted"
 }
 
 @Composable

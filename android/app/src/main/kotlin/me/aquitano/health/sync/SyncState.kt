@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import okhttp3.HttpUrl
@@ -143,7 +144,7 @@ class AppState(context: Context) {
     private fun packagesKey(type: SyncedType, server: String) = stringSetPreferencesKey("packages.${type.dataType}.$server")
 
     private fun <T> Preferences.decode(key: Preferences.Key<String>, serializer: KSerializer<T>): T? =
-        this[key]?.let { ingestionJson.decodeFromString(serializer, it) }
+        this[key]?.let { storedJson.decodeFromString(serializer, it) }
 
     private suspend fun <T> put(key: Preferences.Key<String>, serializer: KSerializer<T>, value: T) {
         store.edit { it[key] = ingestionJson.encodeToString(serializer, value) }
@@ -154,6 +155,9 @@ class AppState(context: Context) {
         val REPORT = stringPreferencesKey("report")
         val HEVY = stringPreferencesKey("hevy")
         val SKIPPED = stringPreferencesKey("skipped")
+
+        // State written by an older version can hold fields this one no longer has.
+        val storedJson = Json(ingestionJson) { ignoreUnknownKeys = true }
         val skippedSerializer = ListSerializer(String.serializer())
         const val MAX_SKIPPED = 50
     }

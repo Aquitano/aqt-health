@@ -34,7 +34,7 @@ class SyncEngineTest {
 
             val failed = SyncEngine(store, state, api, clock) { progress += it }.sync(listOf(SyncedType.WEIGHT), history = false)
 
-            assertEquals(SyncOutcome.Failed("offline", retryable = true), failed)
+            assertEquals(SyncOutcome.Failed("offline", serverUnreachable = true), failed)
             assertEquals(SyncProgress(SyncedType.WEIGHT, 1, 1, fullRead = true, uploadedRecords = 2, deletions = 0), progress.last())
             assertEquals(listOf("health-connect:com.withings.wiscale2", "health-connect:com.fitbit"), api.accounts())
             assertEquals(Cursor.Initial("token-0", pageToken = "1"), state.cursors[SyncedType.WEIGHT])
@@ -85,16 +85,34 @@ class SyncEngineTest {
         }
 
     @Test
-    fun `a type the server refuses does not hold back the others`() =
+    fun `a type the server refuses or Health Connect cannot read does not hold back the others`() =
         runTest {
-            val store = FakeStore(pages = listOf(listOf(weight("a", "com.fitbit"))))
+            val store = FakeStore(pages = listOf(listOf(weight("a", "com.fitbit"))), unreadable = SyncedType.HEIGHT)
             api.refuse = "weight"
 
-            val outcome = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT, SyncedType.BODY_FAT), history = false)
+            val outcome = SyncEngine(store, state, api, clock).sync(listOf(SyncedType.WEIGHT, SyncedType.HEIGHT, SyncedType.BODY_FAT), history = false)
 
-            assertEquals(false, (outcome as SyncOutcome.Failed).retryable)
+            assertEquals(
+                SyncOutcome.Failed("The server did not store weight: HTTP 400\nHTTP 400: \nAlso not synced: height"),
+                outcome,
+            )
             assertEquals(Cursor.Initial("token-0", pageToken = null), state.cursors[SyncedType.WEIGHT])
-            assertEquals(Cursor.Incremental("token-1"), state.cursors[SyncedType.BODY_FAT])
+            assertEquals(Cursor.Initial("token-1", pageToken = null), state.cursors[SyncedType.HEIGHT])
+            assertEquals(Cursor.Incremental("token-2"), state.cursors[SyncedType.BODY_FAT])
+        }
+
+    @Test
+    fun `a changes page sends each deletion once and none for a record written again`() =
+        runTest {
+            state.cursors[SyncedType.STEPS] = Cursor.Incremental("token-1")
+            state.packageSets[SyncedType.STEPS] = setOf("com.fitbit")
+            val steps = StepsRecord(Instant.parse("2026-12-19T08:00:00Z"), ZoneOffset.UTC, Instant.parse("2026-12-19T09:00:00Z"), ZoneOffset.UTC, 500, Metadata.manualEntryWithId("again"))
+            val store = FakeStore(pages = emptyList())
+            store.changes["token-1"] = RecordChanges(listOf(StoredRecord(steps, "com.fitbit")), listOf("again", "gone", "gone"), "token-2", hasMore = false, tokenExpired = false)
+
+            SyncEngine(store, state, api, clock).sync(listOf(SyncedType.STEPS), history = false)
+
+            assertEquals(listOf(listOf("steps:again", "steps:again:metric"), listOf("steps:gone:metric")), api.batches.map { it.recordIds() })
         }
 
     @Test
@@ -110,7 +128,7 @@ class SyncEngineTest {
             assertEquals(Cursor.Incremental("token-0"), state.cursors[SyncedType.WEIGHT])
         }
 
-    private class FakeStore(private val pages: List<List<StoredRecord>>) : HealthStore {
+    private class FakeStore(private val pages: List<List<StoredRecord>>, private val unreadable: SyncedType? = null) : HealthStore {
         val changes = mutableMapOf<String, RecordChanges>()
         private var tokens = 0
 
@@ -119,6 +137,7 @@ class SyncEngineTest {
         override suspend fun changes(token: String) = changes.getValue(token)
 
         override suspend fun readPage(type: SyncedType, pageToken: String?): RecordPage {
+            if (type == unreadable) throw IllegalArgumentException("invalid stored record")
             val index = pageToken?.toInt() ?: 0
             return RecordPage(pages.getOrElse(index) { emptyList() }, (index + 1).takeIf { it < pages.size }?.toString())
         }
@@ -130,7 +149,7 @@ class SyncEngineTest {
         var refuse: String? = null
 
         override suspend fun upload(batch: IngestionBatch): UploadResult {
-            if (batches.size == failAfter) return UploadResult.RetryLater("offline")
+            if (batches.size == failAfter) return UploadResult.Unreachable("offline")
             if (batch.header.sourcePayload["dataType"]?.jsonPrimitive?.content == refuse) return UploadResult.Rejected(400, "")
             batches += batch
             return UploadResult.Stored()

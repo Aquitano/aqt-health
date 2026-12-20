@@ -153,19 +153,15 @@ internal fun Record.toIngestion(type: SyncedType, packageName: String): List<Ing
 /** When a record happened. [end] is null for a reading at one instant. */
 /**
  * Whether the server takes this record's time range, compared at the millisecond precision it is sent with.
- * Health Connect returns stored records without validating them, so a range can be empty or reversed.
- * Step intervals need a start before the end, sleep sessions [lastsASecond], other records only an end
- * that is not before the start.
+ * Health Connect allows a record to end when it starts, which the server refuses for a step interval,
+ * and a sleep session shorter than the whole second the server needs.
  */
-internal fun Record.rangeAccepted(): Boolean {
-    val span = span()
-    val end = span.end ?: return true
-    return when (this) {
-        is StepsRecord -> span.start.toEpochMilli() < end.toEpochMilli()
-        is SleepSessionRecord -> lastsASecond(span.start, end)
-        else -> end.toEpochMilli() >= span.start.toEpochMilli()
+internal fun Record.rangeAccepted(): Boolean =
+    when (this) {
+        is StepsRecord -> startTime.toEpochMilli() < endTime.toEpochMilli()
+        is SleepSessionRecord -> lastsASecond(startTime, endTime)
+        else -> true
     }
-}
 
 // The server stores sleep durations in whole seconds and refuses zero.
 private fun lastsASecond(start: Instant, end: Instant) = end.toEpochMilli() - start.toEpochMilli() >= 1000
@@ -219,8 +215,7 @@ private fun BloodPressureRecord.bloodPressure(metricId: String, measuredAt: Stri
     return if (plausible) BloodPressure(metricId, measuredAt, systolic, diastolic) else null
 }
 
-// Stored stages are not validated, and the server refuses the whole session for one outside it or shorter than
-// a second. Like the backup importer, keep the session and leave those stages out.
+// The server refuses the whole session for one stage shorter than a second, so keep the session without it.
 private fun SleepSessionRecord.sleepSession(metricId: String) =
     SleepSession(
         providerRecordId = metricId,
@@ -228,7 +223,6 @@ private fun SleepSessionRecord.sleepSession(metricId: String) =
         endAt = endTime.iso(),
         stages =
             stages
-                .filter { it.startTime.toEpochMilli() >= startTime.toEpochMilli() && it.endTime.toEpochMilli() <= endTime.toEpochMilli() }
                 .filter { lastsASecond(it.startTime, it.endTime) }
                 .map { SleepStage(sleepStageNames[it.stage] ?: "unknown", it.startTime.iso(), it.endTime.iso()) },
     )
