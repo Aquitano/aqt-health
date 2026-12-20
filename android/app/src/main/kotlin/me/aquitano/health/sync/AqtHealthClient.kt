@@ -17,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.coroutines.executeAsync
 
 sealed interface UploadResult {
     data object Stored : UploadResult
@@ -64,7 +65,7 @@ class AqtHealthClient(
     // connection, and the next one starts the app. The CLI retries the same way.
     private suspend fun send(request: Request, retriesLeft: Int): UploadResult =
         try {
-            http.newCall(request).execute().use { response ->
+            http.newCall(request).executeAsync().use { response ->
                 val body = response.body.string()
                 when {
                     response.isSuccessful -> receipt(response.code, body)

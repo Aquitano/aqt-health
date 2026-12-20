@@ -14,7 +14,7 @@ class SyncStatusTest {
             UUID.randomUUID(),
             state,
             emptySet(),
-            progress = progress?.toData() ?: androidx.work.Data.EMPTY,
+            progress = progress?.toData(at = now) ?: androidx.work.Data.EMPTY,
             runAttemptCount = attempts,
             nextScheduleTimeMillis = next,
             stopReason = stopReason,
@@ -30,7 +30,7 @@ class SyncStatusTest {
 
         val stopped = work(WorkInfo.State.ENQUEUED, attempts = 1, next = now + 300_000, stopReason = WorkInfo.STOP_REASON_TIMEOUT)
         assertEquals(
-            SyncStatus(false, "Android stopped the last run at its time limit", "It continues where it stopped, at t+5m."),
+            SyncStatus(false, "Android stopped the last run at its time limit", "It continues where it stopped, after t+5m, once the phone is online."),
             syncStatus(listOf(work(WorkInfo.State.ENQUEUED), stopped), now, time),
         )
 
@@ -40,7 +40,7 @@ class SyncStatusTest {
             syncStatus(listOf(retrying), now, time),
         )
 
-        assertEquals(SyncStatus(false, "Next sync at t+60m"), syncStatus(listOf(work(WorkInfo.State.ENQUEUED), work(WorkInfo.State.SUCCEEDED)), now, time))
+        assertEquals(SyncStatus(false, "Next sync after t+60m, once the phone is online"), syncStatus(listOf(work(WorkInfo.State.ENQUEUED), work(WorkInfo.State.SUCCEEDED)), now, time))
         assertEquals("Hourly sync is off", syncStatus(emptyList(), now, time).headline)
     }
 }

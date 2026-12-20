@@ -35,6 +35,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.datastore.preferences)
     implementation(libs.okhttp)
+    implementation(libs.okhttp.coroutines)
     implementation(libs.serialization.json)
 
     testImplementation(libs.junit)

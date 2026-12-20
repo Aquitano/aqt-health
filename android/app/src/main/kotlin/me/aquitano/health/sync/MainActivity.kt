@@ -1,7 +1,6 @@
 package me.aquitano.health.sync
 
 import android.content.Intent
-import android.health.connect.HealthConnectManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -115,6 +114,9 @@ private fun SyncScreen(state: AppState) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { granted = healthConnect.permissionController.getGrantedPermissions() }
     }
     val allowed = SyncedType.entries.filter { it.readPermission in granted.orEmpty() }
+    // A type read without history access still needs its backfill once that access is granted.
+    val history = HISTORY in granted.orEmpty()
+    val unread = allowed.filter { type -> cursors[type].let { it !is Cursor.Incremental || history && !it.history } }
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
 
     Column(
@@ -123,7 +125,7 @@ private fun SyncScreen(state: AppState) {
     ) {
         Text("AQT Health Sync", style = MaterialTheme.typography.headlineSmall)
         Text("Sends Health Connect data to your AQT Health server every hour. Version $version.")
-        SyncCard(status, report, cursors, allowed, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
+        SyncCard(status, report, allowed.size, unread, canSync = saved != null && !status.running) { SyncSchedule.now(context) }
         if (client == null) {
             Text("Health Connect is not available on this phone.", color = MaterialTheme.colorScheme.error)
         } else {
@@ -133,11 +135,7 @@ private fun SyncScreen(state: AppState) {
                 setWeight = featureAvailable(HealthConnectFeatures.FEATURE_EXERCISE_SESSION_IMPROVEMENTS),
                 onGrant = { permissions.launch(requested) },
                 // After two denials Android stops showing the permission dialog, so offer the settings page too.
-                onOpenSettings = {
-                    context.startActivity(
-                        Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS).putExtra(Intent.EXTRA_PACKAGE_NAME, context.packageName),
-                    )
-                },
+                onOpenSettings = { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
             )
         }
         ServerCard(state)
@@ -166,8 +164,8 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 private fun SyncCard(
     status: SyncStatus,
     report: SyncReport?,
-    cursors: Map<SyncedType, Cursor>,
-    allowed: List<SyncedType>,
+    allowed: Int,
+    unread: List<SyncedType>,
     canSync: Boolean,
     onSync: () -> Unit,
 ) {
@@ -182,14 +180,12 @@ private fun SyncCard(
             }
         }
         status.detail?.let { Text(it) }
-        if (allowed.isNotEmpty()) {
-            val pending = allowed.filter { cursors[it] !is Cursor.Incremental }
+        if (allowed > 0) {
             Text(
-                if (pending.isEmpty()) {
-                    "First full read finished for all ${allowed.size} allowed types."
+                if (unread.isEmpty()) {
+                    "Full read finished for all $allowed allowed types."
                 } else {
-                    "First full read finished for ${allowed.size - pending.size} of ${allowed.size} allowed types. " +
-                        "Still to read: ${pending.joinToString { it.label }}."
+                    "Full read finished for ${allowed - unread.size} of $allowed allowed types. Still to read: ${unread.joinToString { it.label }}."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -236,6 +232,7 @@ private fun AccessCard(granted: Set<String>?, requested: Set<String>, setWeight:
                 if (HISTORY in missing) Text("Data older than 30 days is not readable.")
                 Button(onClick = onGrant) { Text("Grant access") }
                 TextButton(onClick = onOpenSettings) { Text("Open Health Connect settings") }
+                Text("There, open App permissions and choose AQT Health Sync.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Text("This phone can store set weight: ${yesNo(setWeight)}", color = MaterialTheme.colorScheme.onSurfaceVariant)

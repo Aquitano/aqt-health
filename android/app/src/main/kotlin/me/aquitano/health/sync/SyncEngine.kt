@@ -41,6 +41,7 @@ class SyncEngine(
     private var history = false
     private var typeNumber = 0
     private var typeCount = 0
+    private var fullRead = false
 
     /** [history] says whether Health Connect lets this app read records older than 30 days. */
     suspend fun sync(types: Collection<SyncedType>, history: Boolean): SyncOutcome {
@@ -72,7 +73,8 @@ class SyncEngine(
         // Without history access a read can miss older records, so the cursor stops claiming it saw them.
         var cursor = start.copy(history = start.history && history)
         state.saveCursor(type, cursor)
-        report(type, fullRead = true)
+        fullRead = true
+        report(type)
         while (true) {
             val page =
                 try {
@@ -83,7 +85,6 @@ class SyncEngine(
                     return readAll(type, cursor.copy(pageToken = null))
                 }
             send(type, page.records, deletedIds = emptyList())?.let { return it }
-            report(type, fullRead = true)
             val next = page.nextPageToken
             if (next == null) {
                 state.saveCursor(type, Cursor.Incremental(cursor.changesToken, cursor.history))
@@ -96,7 +97,8 @@ class SyncEngine(
 
     private suspend fun followChanges(type: SyncedType, start: Cursor.Incremental): SyncOutcome.Failed? {
         var token = start.changesToken
-        report(type, fullRead = false)
+        fullRead = false
+        report(type)
         while (true) {
             val changes = store.changes(token)
             if (changes.tokenExpired) {
@@ -104,14 +106,13 @@ class SyncEngine(
                 return syncType(type)
             }
             send(type, changes.upserted, changes.deletedIds)?.let { return it }
-            report(type, fullRead = false)
             token = changes.nextToken
             state.saveCursor(type, Cursor.Incremental(token, start.history && history))
             if (!changes.hasMore) return null
         }
     }
 
-    private suspend fun report(type: SyncedType, fullRead: Boolean) =
+    private suspend fun report(type: SyncedType) =
         onProgress(SyncProgress(type, typeNumber, typeCount, fullRead, uploaded, deletions))
 
     private suspend fun send(type: SyncedType, records: List<StoredRecord>, deletedIds: List<String>): SyncOutcome.Failed? {
@@ -122,6 +123,7 @@ class SyncEngine(
             val encoded = group.flatMap { it.record.toIngestion(type, packageName) }.map { it.encode() }
             post(type, packageName, encoded)?.let { return it }
             uploaded += group.size
+            report(type)
         }
         if (type == SyncedType.EXERCISE) rememberLatestHevyWorkout(byPackage[HEVY_PACKAGE].orEmpty())
         val now = clock.instant()
@@ -133,6 +135,7 @@ class SyncEngine(
             post(type, packageName, tombstones)?.let { return it }
         }
         deletions += tombstones.size
+        report(type)
         return null
     }
 

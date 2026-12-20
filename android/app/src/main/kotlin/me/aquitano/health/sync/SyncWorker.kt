@@ -29,30 +29,31 @@ private val syncLock = Mutex()
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val state = AppState(applicationContext)
-        var sent: SyncProgress? = null
-        val outcome =
-            try {
-                syncLock.withLock {
-                    val settings = state.settings.first() ?: return Result.success()
+        return syncLock.withLock {
+            val settings = state.settings.first() ?: return Result.success()
+            var sent: SyncProgress? = null
+            val outcome =
+                try {
                     sync(state, settings) { progress ->
                         sent = progress
-                        setProgress(progress.toData())
+                        setProgress(progress.toData(System.currentTimeMillis()))
                     }
+                } catch (stopped: CancellationException) {
+                    sent?.let { withContext(NonCancellable) { state.saveReport(SyncReport(Instant.now().iso(), it.uploadedRecords, it.deletions, stopped = true)) } }
+                    throw stopped
                 }
-            } catch (stopped: CancellationException) {
-                sent?.let { withContext(NonCancellable) { state.saveReport(SyncReport(Instant.now().iso(), it.uploadedRecords, it.deletions, stopped = true)) } }
-                throw stopped
+            val report =
+                when (outcome) {
+                    is SyncOutcome.Done -> SyncReport(Instant.now().iso(), outcome.uploadedRecords, outcome.deletions)
+                    is SyncOutcome.Failed -> SyncReport(Instant.now().iso(), sent?.uploadedRecords ?: 0, sent?.deletions ?: 0, outcome.reason)
+                }
+            // Written under the lock and to the end, so a stop cannot leave an older run's report on screen.
+            withContext(NonCancellable) { state.saveReport(report) }
+            when {
+                outcome is SyncOutcome.Failed && outcome.retryable -> Result.retry()
+                outcome is SyncOutcome.Failed -> Result.failure()
+                else -> Result.success()
             }
-        val report =
-            when (outcome) {
-                is SyncOutcome.Done -> SyncReport(Instant.now().iso(), outcome.uploadedRecords, outcome.deletions)
-                is SyncOutcome.Failed -> SyncReport(Instant.now().iso(), sent?.uploadedRecords ?: 0, sent?.deletions ?: 0, outcome.reason)
-            }
-        state.saveReport(report)
-        return when {
-            outcome is SyncOutcome.Failed && outcome.retryable -> Result.retry()
-            outcome is SyncOutcome.Failed -> Result.failure()
-            else -> Result.success()
         }
     }
 
