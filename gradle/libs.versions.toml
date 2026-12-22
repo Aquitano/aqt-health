@@ -1,6 +1,6 @@
 [versions]
 kotlin = "2.5.0"
-ktor = "3.6.2"
+ktor = "3.6.3"
 exposed = "1.6.1"
 flyway = "13.14.0"
 hikari = "7.1.0"
