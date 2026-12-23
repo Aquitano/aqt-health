@@ -18,17 +18,6 @@ updates:
     schedule:
       interval: weekly
 
-  - package-ecosystem: gradle
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    groups:
-      kotlin:
-        patterns:
-          - "jvm"
-          - "org.jetbrains.kotlin*"
-
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

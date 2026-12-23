@@ -1,3 +1,2 @@
 [tools]
-java = "temurin-25"
 rust = "1.100.1"

@@ -23,5 +23,5 @@ TimeoutStartSec=300
 Restart=on-failure
 RestartSec=10s
 # A stop ends with 130 when systemd's SIGTERM reaches docker compose before the
-# container has exited with 0. The images of the Kotlin server exit with 143.
-SuccessExitStatus=130 143
+# container has exited with 0.
+SuccessExitStatus=130
