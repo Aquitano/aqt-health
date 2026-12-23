@@ -1,183 +1,122 @@
-//! The services health data comes from. A provider only talks to its service and translates the answers.
-//! Tokens, sync windows and storage belong to `aqt-services`.
+//! The services health data comes from.
+//!
+//! A provider names its streams, fetches the raw answers for a request and turns them into facts. Fetching goes
+//! through [`api`], which paces, retries and follows pages. Reading is a pure function, so stored answers can be
+//! read again. Tokens, schedules and storage belong to `aqt-services`.
 
+pub mod api;
+mod demo;
 mod error;
 mod google;
 mod hevy;
-mod http;
 mod json;
+mod oauth;
 #[cfg(test)]
 mod testing;
 mod withings;
 
-use std::collections::HashMap;
-use std::time::Duration;
-
-use aqt_core::ingestion::SnapshotGroup;
-use aqt_core::record::wire::Record;
+use aqt_core::facts::{Normalized, Request};
 use aqt_core::time::Timestamp;
-use aqt_core::validation::ValidationIssue;
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+pub use api::http_client;
+pub use demo::Demo;
 pub use error::{ErrorKind, ProviderError};
 pub use google::Google;
 pub use hevy::Hevy;
-pub use http::http_client;
+pub use oauth::{Granted, OAuth2, OAuthSettings, Tokens};
 pub use withings::Withings;
 
-/// Pause between two windows of a sync, so that a long history stays below the provider's rate limit.
-pub const REQUEST_INTERVAL: Duration = Duration::from_millis(500);
+/// Raise it when a provider reads its answers differently. The server then reads every stored one again.
+pub const NORMALIZER_VERSION: i32 = 1;
 
 #[async_trait]
 pub trait Provider: Send + Sync {
-    fn info(&self) -> &'static ProviderInfo;
+    /// The code in the database and the API, such as `google_health`.
+    fn code(&self) -> &'static str;
 
-    /// The settings that have to be filled in before the provider can be used.
-    fn missing_settings(&self) -> Vec<ValidationIssue>;
+    fn name(&self) -> &'static str;
 
-    /// `None` for a provider that uses an API key from the server's configuration.
-    fn oauth(&self) -> Option<&dyn OAuth> {
-        None
+    fn streams(&self) -> &'static [Stream];
+
+    fn access(&self) -> Access<'_>;
+
+    /// The streams that a granted scope covers.
+    fn granted(&self, _scope: &str) -> Vec<&'static str> {
+        self.streams().iter().map(|stream| stream.code).collect()
     }
 
-    /// Fetches everything in a window. `access_token` is empty for a provider without OAuth.
-    async fn fetch(&self, access_token: &str, window: &Window) -> Result<Fetched, ProviderError>;
+    /// Fetches everything a request asks for. `token` is empty for a provider without OAuth.
+    async fn fetch(&self, stream: &str, request: &Request, token: &str) -> Result<Vec<Page>, ProviderError>;
+
+    /// Turns an answer into facts. It must depend on nothing but the answer.
+    fn normalize(&self, stream: &str, answer: &Answer) -> Result<Normalized, ProviderError>;
 }
 
-#[async_trait]
-pub trait OAuth: Send + Sync {
-    fn settings(&self) -> &OAuthSettings;
-
-    /// Where the user grants access. The provider sends `state` back to the callback.
-    fn authorization_url(&self, state: &str) -> String;
-
-    async fn exchange_code(&self, code: &str, now: Timestamp) -> Result<Connection, ProviderError>;
-
-    async fn refresh(&self, refresh_token: &str, now: Timestamp) -> Result<Tokens, ProviderError>;
-
-    /// The data types that a granted scope covers.
-    fn granted_data_types(&self, scope: &str) -> Vec<&'static DataType>;
+/// How the server gets into an account.
+pub enum Access<'a> {
+    /// Users connect their accounts.
+    OAuth(&'a OAuth2),
+    /// The configuration has the key of the only account, or lacks it.
+    Key { account: &'static str, is_configured: bool },
 }
 
-#[derive(Debug)]
-pub struct ProviderInfo {
-    /// The stored spelling, such as `google_health`.
-    pub code: &'static str,
-    pub display_name: &'static str,
-    /// The company named in token errors, such as `Google`.
-    pub vendor: &'static str,
-    /// What to tell the user when a setting is missing.
-    pub setup_advice: &'static str,
-    /// The account id used while the provider does not name one.
-    pub default_instance_id: &'static str,
-    pub data_types: &'static [DataType],
-    pub max_sync_range_days: i32,
-    pub supports_page_size: bool,
-    /// Whether a sync reports the data types that had no records.
-    pub reports_empty_data_types: bool,
-    /// Whether the first sync fetches the whole history instead of the lookback.
-    pub syncs_whole_history_first: bool,
-}
-
-impl ProviderInfo {
-    pub fn data_type(&self, code: &str) -> Option<&'static DataType> {
-        self.data_types.iter().find(|data_type| data_type.code == code)
+impl Access<'_> {
+    pub fn is_configured(&self) -> bool {
+        match self {
+            Self::OAuth(oauth) => oauth.is_configured(),
+            Self::Key { is_configured, .. } => *is_configured,
+        }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct DataType {
-    pub code: &'static str,
-    /// Part of the key that marks a window as fetched. A new key makes every window fetch again.
-    pub cache_key: &'static str,
-    pub windowing: Windowing,
-    /// Never skip a window because it was fetched before.
-    pub always_refresh: bool,
-}
-
-/// How a requested range is split into windows.
+/// One kind of data of a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Windowing {
-    /// One window per UTC day, starting at midnight even if the range starts later.
-    UtcDays,
-    /// One window per UTC day, and the first starts where the range does.
-    ClippedUtcDays,
-    /// One window for the whole range.
-    FullRange,
+pub struct Stream {
+    pub code: &'static str,
+    pub fetching: Fetching,
 }
 
-/// One data type and time range `[from, to)` to fetch.
+/// What a stream is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetching {
+    /// [`Request::Days`], at most this many at once.
+    Days(u16),
+    /// [`Request::Since`].
+    Changes,
+    /// [`Request::Current`].
+    Snapshot,
+}
+
+/// One answer of a provider as it came.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Page {
+    /// The path it came from.
+    pub call: String,
+    pub body: Box<RawValue>,
+}
+
+/// Every page that answers a request.
 #[derive(Debug, Clone)]
-pub struct Window {
-    pub data_type: &'static DataType,
-    pub from: Timestamp,
-    pub to: Timestamp,
-    pub page_size: Option<u32>,
+pub struct Answer {
+    pub request: Request,
+    pub received_at: Timestamp,
+    pub pages: Vec<Page>,
 }
 
-#[derive(Debug, Default)]
-pub struct Fetched {
-    /// The provider's responses, stored with the batch as they came.
-    pub pages: Vec<Box<RawValue>>,
-    /// The records found in `pages`. Together with `records` they decide whether a window changed.
-    pub source_records: Vec<serde_json::Value>,
-    pub records: Vec<Record>,
-    /// The snapshot group of each record that belongs to one, by provider record ID.
-    pub groups: HashMap<String, SnapshotGroup>,
-    /// When the provider last changed each record, by provider record ID.
-    pub changed_at: HashMap<String, Timestamp>,
-    /// Some records could not be used yet, so a later sync has to fetch the window again.
-    pub has_deferred_records: bool,
-}
-
-/// The settings of an OAuth provider. An empty value means that it is not configured.
-#[derive(Clone)]
-pub struct OAuthSettings {
-    pub client_id: String,
-    pub client_secret: String,
-    pub redirect_uri: String,
-    pub token_encryption_key: String,
-    pub api_base_url: String,
-    pub token_url: String,
-    pub authorization_url: String,
-}
-
-impl OAuthSettings {
-    /// Lists the empty settings under the provider's configuration `section`.
-    pub fn missing(&self, section: &str) -> Vec<ValidationIssue> {
-        [
-            ("clientId", &self.client_id),
-            ("clientSecret", &self.client_secret),
-            ("redirectUri", &self.redirect_uri),
-            ("tokenEncryptionKey", &self.token_encryption_key),
-            ("apiBaseUrl", &self.api_base_url),
-            ("oauthTokenUrl", &self.token_url),
-            ("oauthAuthUrl", &self.authorization_url),
-        ]
-        .into_iter()
-        .filter(|(_, value)| value.trim().is_empty())
-        .map(|(name, _)| ValidationIssue::required(format!("{section}.{name}")))
-        .collect()
+impl Page {
+    fn json(&self) -> Result<serde_json::Value, ProviderError> {
+        serde_json::from_str(self.body.get())
+            .map_err(|_| ProviderError::invalid_answer(format!("{}: the page is not JSON", self.call)))
     }
 }
 
-/// A user's account at the provider, right after they granted access.
-pub struct Connection {
-    pub provider_user_id: String,
-    pub provider_instance_id: String,
-    pub access_token: String,
-    pub refresh_token: String,
-    pub token_type: String,
-    pub expires_at: Timestamp,
-    pub scope: String,
-}
-
-/// Refreshed tokens. `None` means that the earlier value stays valid.
-pub struct Tokens {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub token_type: String,
-    pub expires_at: Timestamp,
-    pub scope: Option<String>,
+/// The days of a request, for streams that are only asked for days.
+fn days(request: &Request) -> Result<(chrono::NaiveDate, chrono::NaiveDate), ProviderError> {
+    match request {
+        Request::Days(first, last) => Ok((*first, *last)),
+        other => Err(ProviderError::new(ErrorKind::Rejected, format!("cannot answer {other:?}"))),
+    }
 }

@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, source_id, code, enabled, synced_until, failures, next_run_at IS NOT NULL AS \"is_offered!\"\n           FROM streams WHERE source_id = $1 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "synced_until",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "synced_until"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "is_offered!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "dd6ef49f0f48acf8fc4f6ccc46269c3c6f6ffac3f792f9d67864047d092e7a47"
+}

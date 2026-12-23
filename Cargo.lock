@@ -122,21 +122,20 @@ name = "aqt-api"
 version = "0.1.0"
 dependencies = [
  "aqt-core",
+ "aqt-providers",
  "aqt-queries",
  "aqt-services",
  "aqt-storage",
  "axum",
  "bytes",
  "chrono",
- "form_urlencoded",
  "futures",
  "opentelemetry",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_with",
  "sqlx",
- "strum",
- "tokio",
  "tower",
  "tracing",
  "utoipa",
@@ -148,16 +147,12 @@ dependencies = [
 name = "aqt-core"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "chrono",
  "chrono-tz",
- "hex",
  "rust_decimal",
  "serde",
  "serde_json",
  "serde_with",
- "sha2",
- "sqlx",
  "strum",
  "utoipa",
 ]
@@ -169,10 +164,9 @@ dependencies = [
  "aqt-core",
  "async-trait",
  "chrono",
- "hex",
  "reqwest",
+ "serde",
  "serde_json",
- "sha2",
  "thiserror",
  "tokio",
  "tracing",
@@ -188,13 +182,12 @@ dependencies = [
  "aqt-storage",
  "chrono",
  "futures",
- "indexmap",
  "serde",
  "serde_json",
  "serde_with",
  "sqlx",
- "strum",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
@@ -209,7 +202,6 @@ dependencies = [
  "aqt-storage",
  "axum",
  "clap",
- "humantime",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -236,20 +228,18 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures",
- "hex",
  "rand 0.10.5",
+ "reqwest",
  "serde",
  "serde_json",
- "serde_with",
  "sha2",
  "sqlx",
- "strum",
  "thiserror",
  "tokio",
  "tokio-util",
  "tracing",
  "utoipa",
- "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -258,10 +248,17 @@ version = "0.1.0"
 dependencies = [
  "aqt-core",
  "chrono",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "sha2",
  "sqlx",
+ "strum",
  "thiserror",
- "tracing",
+ "utoipa",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -1135,12 +1132,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1907,7 +1898,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2508,6 +2499,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "uuid",
  "webpki-roots",
 ]
 
@@ -2575,6 +2567,7 @@ dependencies = [
  "sqlx-core",
  "thiserror",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2610,6 +2603,7 @@ dependencies = [
  "stringprep",
  "thiserror",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -2636,6 +2630,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3106,6 +3101,7 @@ dependencies = [
  "quote",
  "regex",
  "syn 3.0.10",
+ "uuid",
 ]
 
 [[package]]
@@ -3116,6 +3112,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
@@ -3571,3 +3568,31 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]

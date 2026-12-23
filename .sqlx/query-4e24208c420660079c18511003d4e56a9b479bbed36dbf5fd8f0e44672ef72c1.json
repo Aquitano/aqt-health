@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT series.metric, streams.source_id, streams.code AS stream, min(extent.first) AS \"first!\",\n                  max(extent.last) AS \"last!\"\n           FROM series JOIN streams ON streams.id = series.stream_id\n           CROSS JOIN LATERAL (\n               SELECT min(at) AS first, max(at) AS last FROM samples WHERE series_id = series.id\n               UNION ALL SELECT min(start_at), max(start_at) FROM intervals WHERE series_id = series.id\n               UNION ALL SELECT min(date)::timestamp AT TIME ZONE 'UTC', max(date)::timestamp AT TIME ZONE 'UTC'\n                         FROM daily WHERE series_id = series.id\n           ) AS extent\n           GROUP BY series.metric, series.rank, streams.source_id, streams.code HAVING min(extent.first) IS NOT NULL\n           ORDER BY series.rank, streams.source_id, streams.code",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "metric",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "metric"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "stream",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "first!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "4e24208c420660079c18511003d4e56a9b479bbed36dbf5fd8f0e44672ef72c1"
+}

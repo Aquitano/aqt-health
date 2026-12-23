@@ -1,154 +1,164 @@
-use aqt_core::record::SleepStageKind;
-use aqt_core::time::Timestamp;
-use chrono::{DateTime, NaiveDate, Utc};
+//! Nights and naps. Where several sources recorded the same one, the best source counts.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use aqt_core::documents::{SLEEP, Sleep, SleepSummary, Stage, StageKind};
+use aqt_core::metrics::sleep_rank;
+use aqt_core::resolve::group_events;
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use futures::try_join;
 use serde::Serialize;
-use sqlx::{FromRow, PgPool};
+use sqlx::PgPool;
+use sqlx::types::Json;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
-use crate::criteria::{ListCriteria, LocalDateCriteria, SOURCE, SOURCE_FILTER, join_source, within};
-use crate::page::Page;
-use crate::source::Source;
+use crate::Days;
+use crate::sources::{self, Source};
 
-#[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, Serialize, ToSchema, FromRow)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[schema(as = SleepSessionResponse)]
 pub struct SleepSession {
-    pub id: i32,
-    pub start_at: DateTime<Utc>,
-    pub end_at: DateTime<Utc>,
-    pub duration_seconds: i64,
-    pub stages: Vec<SleepStage>,
-    pub source: Option<Source>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema, sqlx::Type)]
-#[serde(rename_all = "camelCase")]
-#[sqlx(type_name = "record")]
-#[schema(as = SleepStageResponse)]
-pub struct SleepStage {
-    pub stage: SleepStageKind,
-    pub start_at: DateTime<Utc>,
-    pub end_at: DateTime<Utc>,
-    pub duration_seconds: i64,
-}
-
-/// A sleep session under the local date it ended on.
-#[derive(Debug, Serialize, ToSchema, FromRow)]
-#[schema(as = SleepNightResponse)]
-pub struct SleepNight {
+    pub id: Uuid,
+    /// The local day it ends on.
     pub date: NaiveDate,
-    pub timezone: String,
-    #[sqlx(flatten)]
-    pub session: SleepSession,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    /// Whether it is the longest of its day.
+    pub is_main: bool,
+    /// What the provider computed. Times it does not give are sums of the stages.
+    pub summary: SleepSummary,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
+    pub source: Source,
+    /// Other sources that recorded it too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_from: Vec<Source>,
 }
 
-#[serde_with::skip_serializing_none]
-#[derive(Debug, Serialize, ToSchema, FromRow)]
-#[serde(rename_all = "camelCase")]
-#[schema(as = SleepSummaryResponse)]
-pub struct SleepSummary {
-    pub id: i32,
-    pub start_at: DateTime<Utc>,
-    pub end_at: DateTime<Utc>,
-    pub time_in_bed_seconds: Option<i64>,
-    pub total_sleep_seconds: Option<i64>,
-    pub light_sleep_seconds: Option<i64>,
-    pub deep_sleep_seconds: Option<i64>,
-    pub rem_sleep_seconds: Option<i64>,
-    pub sleep_efficiency_percent: Option<f64>,
-    pub sleep_latency_seconds: Option<i64>,
-    pub wakeup_latency_seconds: Option<i64>,
-    pub wakeup_duration_seconds: Option<i64>,
-    pub wakeup_count: Option<i32>,
-    pub waso_seconds: Option<i64>,
-    pub sleep_score: Option<i32>,
-    #[sqlx(rename = "rem_episodes_count")]
-    pub rem_episode_count: Option<i32>,
-    pub out_of_bed_count: Option<i32>,
-    pub awake_duration_seconds: Option<i64>,
-    #[sqlx(rename = "overnight_hrv_rmssd")]
-    pub overnight_hrv_rmssd_ms: Option<f64>,
-    #[sqlx(rename = "respiratory_rhythm")]
-    pub avg_wellness_respiratory_rate_breaths_per_minute: Option<f64>,
-    pub breathing_quality: Option<i32>,
-    pub snoring_duration_seconds: Option<i64>,
-    pub apnea_hypopnea_index: Option<f64>,
-    pub movement_score: Option<f64>,
-    pub snoring_episode_count: Option<i32>,
-    #[sqlx(rename = "hr_average_bpm")]
-    pub avg_heart_rate_bpm: Option<i32>,
-    #[sqlx(rename = "hr_min_bpm")]
-    pub min_heart_rate_bpm: Option<i32>,
-    #[sqlx(rename = "hr_max_bpm")]
-    pub max_heart_rate_bpm: Option<i32>,
-    #[sqlx(rename = "rr_average")]
-    pub avg_respiratory_rate_breaths_per_minute: Option<f64>,
-    #[sqlx(rename = "rr_min")]
-    pub min_respiratory_rate_breaths_per_minute: Option<f64>,
-    #[sqlx(rename = "rr_max")]
-    pub max_respiratory_rate_breaths_per_minute: Option<f64>,
-    pub source: Option<Source>,
+struct Record {
+    id: Uuid,
+    source_id: i16,
+    rank: i16,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    sleep: Sleep,
 }
 
-const SESSION: &str = "session.id, session.start_at, session.end_at, session.duration_seconds,
-    ARRAY(
-        SELECT ROW(stage.stage, stage.start_at, stage.end_at, stage.duration_seconds)
-        FROM sleep_stages stage WHERE stage.sleep_session_id = session.id ORDER BY stage.start_at, stage.stage
-    ) AS stages";
-
-/// Sessions sorted by `startAt`. Where sources overlap, the one that ranks best is listed.
-pub async fn sessions(
-    pool: &PgPool,
-    criteria: &ListCriteria<Timestamp>,
-) -> Result<Page<SleepSession>, sqlx::Error> {
-    let join_source = join_source("canonical");
-    let range = criteria.range("canonical.start_at", "canonical.id");
-    let order_by = criteria.order_by("canonical.start_at", "canonical.id");
-    let sql = format!(
-        "SELECT {SESSION}, {SOURCE}
-         FROM canonical_sleep_sessions canonical
-         JOIN sleep_sessions session ON session.id = canonical.sleep_session_id {join_source}
-         WHERE {range} AND {SOURCE_FILTER}
-         {order_by}"
+/// The sleep that ends on one of the days, oldest first.
+pub async fn sessions(pool: &PgPool, days: &Days) -> Result<Vec<SleepSession>, sqlx::Error> {
+    // Two records of one night can end on different sides of midnight.
+    let margin = TimeDelta::days(1);
+    let (from, to) = days.bounds();
+    let rows = sqlx::query!(
+        r#"SELECT documents.id, streams.source_id, sources.provider, start_at, end_at AS "end_at!",
+                  data AS "data: Json<Sleep>"
+           FROM documents JOIN streams ON streams.id = stream_id JOIN sources ON sources.id = streams.source_id
+           WHERE kind = $1 AND start_at >= $2 AND start_at < $4 AND end_at >= $3 AND end_at < $4"#,
+        SLEEP,
+        from - margin * 3,
+        from - margin,
+        to + margin
+    )
+    .fetch_all(pool);
+    let (rows, sources) = try_join!(rows, sources::by_id(pool))?;
+    let records = rows.into_iter().map(|row| Record {
+        id: row.id,
+        source_id: row.source_id,
+        rank: sleep_rank(&row.provider),
+        start: row.start_at,
+        end: row.end_at,
+        sleep: row.data.0,
+    });
+    let nights = group_events(
+        records.collect(),
+        |record| (record.start, record.end),
+        // Of one source, the record with the stages comes first and takes the summary of the other.
+        |record| {
+            let stages = &record.sleep.stages;
+            (record.rank, record.source_id, !has_phases(stages), stages.is_empty())
+        },
+        |_, _| true,
     );
-    let rows = criteria.query(sql, (criteria.from, criteria.to)).fetch_all(pool).await?;
-    Ok(Page::new(&criteria.paging, "startAt", rows, |row: &SleepSession| (row.start_at, row.id.into())))
+    let mut sessions: Vec<SleepSession> = nights
+        .into_iter()
+        .filter_map(|night| {
+            let session = join(night, &sources, days)?;
+            days.contains(session.date).then_some(session)
+        })
+        .collect();
+    mark_main(&mut sessions);
+    Ok(sessions)
 }
 
-pub async fn nights(pool: &PgPool, criteria: &LocalDateCriteria) -> Result<Page<SleepNight>, sqlx::Error> {
-    const DATE: &str = "(canonical.end_at AT TIME ZONE $10)::date";
-    let LocalDateCriteria { zone, list } = criteria;
-    let join_source = join_source("canonical");
-    let (range, keyset) = (within("canonical.end_at"), list.keyset(DATE, "canonical.id"));
-    let order_by = list.order_by(DATE, "canonical.id");
-    let sql = format!(
-        "SELECT {DATE} AS date, $9::text AS timezone, {SESSION}, {SOURCE}
-         FROM canonical_sleep_sessions canonical
-         JOIN sleep_sessions session ON session.id = canonical.sleep_session_id {join_source}
-         WHERE {range} AND {SOURCE_FILTER} AND {keyset}
-         {order_by}"
-    );
-    let rows =
-        list.query(sql, criteria.instants()).bind(zone.id()).bind(zone.sql_name()).fetch_all(pool).await?;
-    Ok(Page::new(&list.paging, "date", rows, |night: &SleepNight| (night.date, night.session.id.into())))
+fn join(night: Vec<Record>, sources: &sources::SourcesById, days: &Days) -> Option<SleepSession> {
+    let mut records = night.into_iter();
+    let Record { id, source_id, start, end, sleep: Sleep { mut stages, mut summary }, .. } =
+        records.next()?;
+    let mut also_from: Vec<Source> = Vec::new();
+    for other in records {
+        if other.source_id == source_id {
+            if stages.is_empty() {
+                stages = other.sleep.stages;
+            }
+            summary = summary.or(other.sleep.summary);
+        } else if let Some(source) = sources.get(&other.source_id)
+            && !also_from.contains(source)
+        {
+            also_from.push(source.clone());
+        }
+    }
+    let summary = complete(summary.unwrap_or_default(), &stages, end - start);
+    let (date, source) = (days.zone.date_of(end), sources.get(&source_id)?.clone());
+    Some(SleepSession { id, date, start, end, is_main: false, summary, stages, source, also_from })
 }
 
-/// Provider summaries sorted by `endAt`. The range filters `startAt`.
-pub async fn summaries(
-    pool: &PgPool,
-    criteria: &ListCriteria<Timestamp>,
-) -> Result<Page<SleepSummary>, sqlx::Error> {
-    let join_source = join_source("canonical");
-    let (range, keyset) = (within("canonical.start_at"), criteria.keyset("canonical.end_at", "canonical.id"));
-    let order_by = criteria.order_by("canonical.end_at", "canonical.id");
-    let sql = format!(
-        "SELECT summary.*, {SOURCE}
-         FROM canonical_sleep_summaries canonical
-         JOIN sleep_summaries summary ON summary.id = canonical.sleep_summary_id {join_source}
-         WHERE {range} AND {SOURCE_FILTER} AND {keyset}
-         {order_by}"
-    );
-    let rows = criteria.query(sql, (criteria.from, criteria.to)).fetch_all(pool).await?;
-    Ok(Page::new(&criteria.paging, "endAt", rows, |row: &SleepSummary| (row.end_at, row.id.into())))
+/// Whether a device told the kinds of sleep apart.
+fn has_phases(stages: &[Stage]) -> bool {
+    stages.iter().any(|stage| matches!(stage.stage, StageKind::Light | StageKind::Deep | StageKind::Rem))
+}
+
+/// Fills in the times that the provider does not give.
+fn complete(mut summary: SleepSummary, stages: &[Stage], length: TimeDelta) -> SleepSummary {
+    let total = |counts: fn(StageKind) -> bool| {
+        let stages = stages.iter().filter(|stage| counts(stage.stage));
+        stages.map(|stage| (stage.end - stage.start).num_seconds()).sum::<i64>()
+    };
+    if summary.asleep_seconds.is_some_and(|asleep| asleep > length.num_seconds()) {
+        // More sleep than time is a mistake of the provider.
+        summary.asleep_seconds = None;
+    }
+    summary.in_bed_seconds.get_or_insert(length.num_seconds());
+    if stages.is_empty() {
+        return summary;
+    }
+    summary.asleep_seconds.get_or_insert_with(|| total(StageKind::is_asleep));
+    if has_phases(stages) {
+        summary.light_seconds.get_or_insert_with(|| total(|stage| stage == StageKind::Light));
+        summary.deep_seconds.get_or_insert_with(|| total(|stage| stage == StageKind::Deep));
+        summary.rem_seconds.get_or_insert_with(|| total(|stage| stage == StageKind::Rem));
+    }
+    summary
+        .awake_seconds
+        .get_or_insert_with(|| total(|stage| matches!(stage, StageKind::Awake | StageKind::Restless)));
+    summary
+}
+
+fn mark_main(sessions: &mut [SleepSession]) {
+    let mut longest: BTreeMap<NaiveDate, usize> = BTreeMap::new();
+    for (index, session) in sessions.iter().enumerate() {
+        let length = |index: usize| (sessions[index].end - sessions[index].start, Reverse(index));
+        longest
+            .entry(session.date)
+            .and_modify(|known| {
+                if length(index) > length(*known) {
+                    *known = index;
+                }
+            })
+            .or_insert(index);
+    }
+    for index in longest.into_values() {
+        sessions[index].is_main = true;
+    }
 }

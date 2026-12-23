@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, stream_id, request AS \"request: Json<Request>\", received_at, raw FROM batches\n           WHERE normalizer_version < $1 AND id > $2 ORDER BY id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "batches",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "stream_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "batches",
+            "name": "stream_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "request: Json<Request>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "batches",
+            "name": "request"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "received_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "batches",
+            "name": "received_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "raw",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "batches",
+            "name": "raw"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "185aef9a9b100ff55f50e99a31a32def01f2d5fc53b2b1c4385412f811f23c64"
+}

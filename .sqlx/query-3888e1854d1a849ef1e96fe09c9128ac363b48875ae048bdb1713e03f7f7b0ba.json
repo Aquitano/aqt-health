@@ -1,0 +1,103 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT series.metric, series.segment, (buckets.at AT TIME ZONE $3)::date AS \"date!\", series.rank,\n                  streams.source_id, sum(buckets.count) AS \"count!\", sum(buckets.sum) AS \"sum!\",\n                  min(buckets.min) AS \"min!\", max(buckets.max) AS \"max!\"\n           FROM series JOIN streams ON streams.id = series.stream_id JOIN buckets ON buckets.series_id = series.id\n           WHERE buckets.at >= $1 AND buckets.at < $2 AND ($4::text[] IS NULL OR series.metric = ANY($4))\n             AND ($5::text IS NULL OR series.context = $5)\n           GROUP BY series.metric, series.segment, 3, series.rank, streams.source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "metric",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "metric"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "segment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "rank",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "rank"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "sum!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "min!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "max!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3888e1854d1a849ef1e96fe09c9128ac363b48875ae048bdb1713e03f7f7b0ba"
+}

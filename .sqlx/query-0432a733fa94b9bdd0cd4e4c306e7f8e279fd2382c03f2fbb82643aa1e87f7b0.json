@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO syncs (source_id, trigger, streams, status, created_at)\n         SELECT sources.id, 'schedule', array_agg(streams.code ORDER BY streams.id), 'queued', $1\n         FROM sources JOIN streams ON streams.source_id = sources.id\n         WHERE sources.status = 'connected' AND sources.sync_enabled AND streams.enabled\n           AND streams.next_run_at <= $1 AND sources.provider = ANY($2)\n           AND NOT EXISTS (SELECT 1 FROM syncs WHERE syncs.source_id = sources.id AND trigger = 'schedule'\n                                                 AND syncs.status IN ('queued', 'running'))\n         GROUP BY sources.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0432a733fa94b9bdd0cd4e4c306e7f8e279fd2382c03f2fbb82643aa1e87f7b0"
+}

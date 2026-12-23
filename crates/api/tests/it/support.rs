@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use aqt_api::{ApiSettings, router};
-use aqt_core::time::{Clock, parse_instant};
-use aqt_services::{App, api_keys};
-use aqt_storage::catalog;
+use aqt_core::time::{Clock, Zone, parse_instant};
+use aqt_services::{App, Settings, keys};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -23,67 +22,58 @@ pub struct Answer {
     pub body: Value,
 }
 
+/// A server without providers, so that records can be pushed as if they came from any of them.
+pub async fn start(pool: PgPool) -> Server {
+    start_with(pool, SETTINGS).await
+}
+
+pub async fn start_with(pool: PgPool, settings: ApiSettings) -> Server {
+    let clock = Clock::fixed(parse_instant("2026-05-01T12:00:00Z").unwrap());
+    let zone = Zone::parse("Europe/Vienna").unwrap();
+    let services = Settings { zone, encryption_key: String::new(), heartbeat_url: None };
+    let app = Arc::new(App::new(pool, clock, reqwest::Client::new(), Vec::new(), services));
+    keys::configure(&app, OWNER_KEY).await.unwrap();
+    Server(router(app, settings))
+}
+
 impl Server {
-    pub async fn new(pool: PgPool) -> Self {
-        Self::with_settings(pool, SETTINGS).await
-    }
-
-    pub async fn with_settings(pool: PgPool, settings: ApiSettings) -> Self {
-        let clock = Clock::fixed(parse_instant("2026-05-01T12:00:00Z").expect("instant"));
-        catalog::sync(&pool).await.expect("catalog");
-        api_keys::bootstrap(&pool, "owner", OWNER_KEY, clock.now()).await.expect("owner key");
-        let app = Arc::new(App::new(pool, clock, Vec::new()));
-        Self(router(app, settings))
-    }
-
     pub async fn send(&self, method: Method, uri: &str, key: Option<&str>, body: Option<Value>) -> Answer {
         let mut request = Request::builder().method(method).uri(uri);
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {key}"));
         }
         let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
-        self.request(request.body(body).expect("a request")).await
-    }
-
-    pub async fn request(&self, request: Request<Body>) -> Answer {
-        let response = self.0.clone().oneshot(request).await.expect("a response");
+        let response = self.0.clone().oneshot(request.body(body).unwrap()).await.unwrap();
         let (parts, body) = response.into_parts();
-        let bytes = to_bytes(body, usize::MAX).await.expect("a body");
+        let bytes = to_bytes(body, usize::MAX).await.unwrap();
         let text = || Value::String(String::from_utf8_lossy(&bytes).into_owned());
         let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| text());
         Answer { status: parts.status, headers: parts.headers, body }
     }
 
-    pub async fn get(&self, uri: &str) -> Answer {
-        self.send(Method::GET, uri, Some(OWNER_KEY), None).await
+    /// Reads with the owner key.
+    pub async fn get(&self, uri: &str) -> Value {
+        let answer = self.send(Method::GET, uri, Some(OWNER_KEY), None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+        answer.body
     }
 
-    pub async fn post(&self, uri: &str, body: Value) -> Answer {
-        self.send(Method::POST, uri, Some(OWNER_KEY), Some(body)).await
+    /// Sends records as the owner, all of which must be taken in.
+    pub async fn push(&self, source: &str, records: &Value) {
+        let body = json!({"source": source, "records": records});
+        let answer = self.send(Method::POST, "/records", Some(OWNER_KEY), Some(body)).await;
+        assert_eq!(
+            (answer.status, &answer.body["rejected"]),
+            (StatusCode::OK, &json!([])),
+            "{}",
+            answer.body
+        );
     }
 
-    pub async fn ingest(&self, provider: &str, records: Value) -> Answer {
-        self.post("/api/v2/ingestion/batches", batch(provider, records)).await
-    }
-
-    /// Issues a read-only key.
-    pub async fn agent_key(&self, name: &str) -> (Value, String) {
-        let issued = self.post("/api/v2/admin/agent-keys", json!({"name": name})).await;
+    pub async fn key(&self, role: &str) -> String {
+        let body = json!({"name": role, "role": role});
+        let issued = self.send(Method::POST, "/keys", Some(OWNER_KEY), Some(body)).await;
         assert_eq!(issued.status, StatusCode::CREATED, "{}", issued.body);
-        let key = issued.body["apiKey"].as_str().expect("a key").to_owned();
-        (issued.body["id"].clone(), key)
+        issued.body["key"].as_str().unwrap().to_owned()
     }
-}
-
-impl Answer {
-    pub fn error_code(&self) -> &str {
-        self.body["error"]["code"].as_str().unwrap_or_default()
-    }
-}
-
-pub fn batch(provider: &str, records: Value) -> Value {
-    json!({
-        "provider": provider, "providerInstanceId": "me", "ingestedAt": "2026-05-01T12:00:00Z",
-        "sourcePayload": {}, "records": records,
-    })
 }

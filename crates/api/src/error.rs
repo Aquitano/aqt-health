@@ -28,9 +28,7 @@ pub struct ErrorResponse {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorBody {
-    /// A stable code for programs, such as `validation_failed`, `unauthorized`, `not_found` or
-    /// `internal_error`. Syncs and ingestion have more specific ones, such as `idempotency_key_conflict` or
-    /// `withings_needs_reauth`.
+    /// A stable code for programs, such as `invalid_request`, `unauthorized`, `not_found` or `internal_error`.
     #[schema(value_type = String)]
     pub code: Cow<'static, str>,
     #[schema(value_type = String)]
@@ -50,7 +48,7 @@ impl ApiError {
     }
 
     pub fn invalid(details: Vec<ValidationIssue>) -> Self {
-        let error = Self::new(StatusCode::BAD_REQUEST, "validation_failed", "Request validation failed");
+        let error = Self::new(StatusCode::BAD_REQUEST, "invalid_request", "The request is invalid");
         Self { details, ..error }
     }
 
@@ -62,8 +60,8 @@ impl ApiError {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", "Missing or invalid API key")
     }
 
-    pub fn owner_key_required() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "owner_key_required", "This operation requires an owner key")
+    pub fn forbidden() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", "The role of this API key does not allow this")
     }
 
     pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
@@ -115,15 +113,10 @@ impl From<Error> for ApiError {
         match error {
             Error::Validation(details) => Self::invalid(details),
             Error::NotFound(message) => Self::not_found(message),
-            Error::Conflict { code, message, .. } => Self::new(StatusCode::CONFLICT, code, message),
-            Error::Upstream { code, message, .. } => Self::new(StatusCode::BAD_GATEWAY, code, message),
-            Error::Configuration { code, message, details } => {
-                Self { details, ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, code, message) }
-            }
+            Error::Conflict(message) => Self::new(StatusCode::CONFLICT, "conflict", message),
             Error::Provider(ref cause) => {
-                let message = cause.advice.unwrap_or("Provider request failed");
-                let refused = Self::new(StatusCode::BAD_GATEWAY, cause.code, message);
-                Self { cause: Some(error.into()), ..refused }
+                let failed = Self::new(StatusCode::BAD_GATEWAY, "provider_failed", cause.message.clone());
+                Self { cause: Some(error.into()), ..failed }
             }
             Error::Database(_) => Self { cause: Some(error.into()), ..Self::internal() },
         }

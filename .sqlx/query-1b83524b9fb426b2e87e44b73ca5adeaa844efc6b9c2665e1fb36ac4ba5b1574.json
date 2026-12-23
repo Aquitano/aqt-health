@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sources SET sync_enabled = COALESCE($2, sync_enabled),\n                cadence_minutes = COALESCE($3, cadence_minutes), lookback_days = COALESCE($4, lookback_days)\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Bool",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b83524b9fb426b2e87e44b73ca5adeaa844efc6b9c2665e1fb36ac4ba5b1574"
+}

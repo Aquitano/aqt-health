@@ -1,7 +1,7 @@
 # ADR 0001: Single-user event log with projections
 
 Date: 2026-06-10
-Status: Accepted (decision 3 amended 2026-10-05)
+Status: Replaced by ADR 0003. Decision 1, a single user, still holds
 
 ## Context
 

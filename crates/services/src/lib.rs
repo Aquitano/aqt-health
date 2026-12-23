@@ -1,24 +1,23 @@
-//! What the server does with health data: ingestion, replay, provider syncs, schedules, accounts and keys.
+//! What the server does with health data: it syncs providers, takes in pushes, reads the log again after an
+//! update, and manages sources and keys.
 //!
-//! HTTP lives in `aqt-api`, SQL in `aqt-storage`, and each provider's protocol in `aqt-providers`.
+//! HTTP lives in `aqt-api`, SQL in `aqt-storage`, and each provider's API in `aqt-providers`.
 
-pub mod api_keys;
 mod app;
-pub mod connections;
+mod credentials;
 mod error;
-pub mod ingestion;
-mod keyed_locks;
-pub mod provider_reports;
+mod heartbeat;
+pub mod keys;
+mod maintenance;
 mod providers;
-mod rebuilds;
-pub mod replay;
-pub mod schedules;
-pub mod sync;
-pub mod sync_jobs;
+pub mod records;
+pub mod sources;
+mod store;
+pub mod syncs;
 mod token_cipher;
 mod workload;
 
-pub use app::App;
+pub use app::{App, Settings};
 pub use error::Error;
 pub use providers::Providers;
 pub use workload::Workload;

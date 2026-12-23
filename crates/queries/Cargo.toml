@@ -1,6 +1,6 @@
 [package]
 name = "aqt-queries"
-description = "Everything the API reads. SQL maps straight to the models the API returns."
+description = "What the API reads: values over time, sleep, workouts, exercises, and the state of the sources."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,18 +8,15 @@ publish.workspace = true
 
 [dependencies]
 aqt-core.workspace = true
+aqt-storage.workspace = true
 chrono.workspace = true
 futures.workspace = true
-indexmap.workspace = true
-serde = { workspace = true, features = ["rc"] }
+serde.workspace = true
 serde_json.workspace = true
 serde_with.workspace = true
 sqlx.workspace = true
-strum.workspace = true
 utoipa.workspace = true
-
-[dev-dependencies]
-aqt-storage.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

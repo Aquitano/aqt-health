@@ -19,7 +19,6 @@ aqt-services.workspace = true
 aqt-storage.workspace = true
 axum.workspace = true
 clap.workspace = true
-humantime.workspace = true
 opentelemetry.workspace = true
 opentelemetry-appender-tracing.workspace = true
 opentelemetry-otlp.workspace = true

@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use aqt_services::App;
-use aqt_storage::clients::ApiClient;
+use aqt_storage::keys::Key;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -98,15 +98,12 @@ fn measure(method: &Method, route: Option<&MatchedPath>, status: StatusCode, sta
 }
 
 fn log_completion(response: &Response, started: Instant) {
-    let client = response.extensions().get::<ApiClient>();
+    let key = response.extensions().get::<Key>();
     info!(
         status = response.status().as_u16(),
         duration_ms = started.elapsed().as_millis() as u64,
-        client_id = client.map(|client| match client.read_only {
-            true => format!("agent:{}", client.id),
-            false => client.id.to_string(),
-        }),
-        client_name = client.map(|client| &*client.name),
+        key = key.map(|key| &*key.name),
+        role = key.map(|key| key.role.into_str()),
         "request_completed"
     );
 }

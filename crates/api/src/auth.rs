@@ -1,61 +1,41 @@
 use std::sync::Arc;
 
-use aqt_services::App;
-use aqt_services::api_keys::hash_api_key;
-use aqt_storage::clients::{self, ApiClient};
-use axum::extract::{FromRequestParts, Request, State};
-use axum::http::request::Parts;
+use aqt_services::{App, keys};
+use aqt_storage::keys::Role;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::error::ApiError;
 
-/// Lets any valid key through. Agent keys stop here at everything that is not a read.
-pub async fn require_key(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    authorize(&app, request, next, true).await
-}
-
-/// Lets only owner keys through.
-pub async fn require_owner(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    authorize(&app, request, next, false).await
-}
-
-async fn authorize(app: &App, mut request: Request, next: Next, agents_allowed: bool) -> Response {
-    let client = match authenticate(app, request.headers()).await {
-        Ok(client) => client,
-        Err(refused) => return refused.into_response(),
+/// Lets a request through whose key has one of the roles.
+pub async fn require(
+    State((app, roles)): State<(Arc<App>, &'static [Role])>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let key = match bearer_token(request.headers()) {
+        Some(token) => keys::authenticate(&app, token).await,
+        None => Ok(None),
     };
-    let mut response = if client.read_only && !agents_allowed {
-        ApiError::owner_key_required().into_response()
-    } else {
-        request.extensions_mut().insert(client.clone());
+    let key = match key {
+        Ok(Some(key)) => key,
+        Ok(None) => return ApiError::unauthorized().into_response(),
+        Err(cause) => return ApiError::from(cause).into_response(),
+    };
+    let mut response = if roles.contains(&key.role) {
+        request.extensions_mut().insert(key.clone());
         next.run(request).await
+    } else {
+        ApiError::forbidden().into_response()
     };
-    response.extensions_mut().insert(client);
+    // The log line about the request names the key.
+    response.extensions_mut().insert(key);
     response
-}
-
-async fn authenticate(app: &App, headers: &HeaderMap) -> Result<ApiClient, ApiError> {
-    let key = bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
-    let client = clients::authenticate(&app.pool, &hash_api_key(key), app.clock.now()).await?;
-    client.ok_or_else(ApiError::unauthorized)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
-    let token = token.trim();
-    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
-}
-
-/// Whether the request uses an agent key. Agents do not see the user's private notes.
-pub struct IsAgent(pub bool);
-
-impl<S: Sync> FromRequestParts<S> for IsAgent {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        let client = parts.extensions.get::<ApiClient>().ok_or_else(ApiError::unauthorized)?;
-        Ok(Self(client.read_only))
-    }
+    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
 }

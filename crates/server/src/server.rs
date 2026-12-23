@@ -7,9 +7,8 @@ use std::time::Duration;
 use anyhow::Context;
 use aqt_api::ApiSettings;
 use aqt_core::time::Clock;
-use aqt_providers::{Google, Hevy, Provider, Withings, http_client};
-use aqt_services::{App, api_keys};
-use aqt_storage::catalog;
+use aqt_providers::{Demo, Google, Hevy, Provider, Withings, http_client};
+use aqt_services::{App, Settings, keys};
 use axum::serve::ListenerExt;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -19,8 +18,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::config::Config;
-
-const HEVY_API_BASE_URL: &str = "https://api.hevyapp.com";
 
 /// Runs the server until a signal or the idle limit stops it.
 pub async fn serve(config: Config) -> anyhow::Result<()> {
@@ -61,23 +58,27 @@ impl Server {
         // Clients that connect during the start wait in the backlog.
         let listener =
             TcpListener::bind((Ipv4Addr::UNSPECIFIED, config.port)).await.context("cannot open the port")?;
-        let clock = Clock::system();
         let pool = aqt_storage::connect(&config.database).await.with_context(|| {
             let target = &config.database.connection;
             format!("cannot connect to PostgreSQL at {}:{}", target.get_host(), target.get_port())
         })?;
         aqt_storage::migrate(&pool).await.context("cannot migrate the database")?;
-        catalog::sync(&pool).await?;
-        api_keys::bootstrap(&pool, &config.bootstrap_client_name, &config.bootstrap_api_key, clock.now())
-            .await?;
-
         let http = http_client()?;
-        let providers: Vec<Box<dyn Provider>> = vec![
-            Box::new(Google::new(http.clone(), config.google)),
-            Box::new(Withings::new(http.clone(), config.withings)),
-            Box::new(Hevy::new(http, config.hevy_api_key, HEVY_API_BASE_URL.to_owned())),
+        let mut providers: Vec<Arc<dyn Provider>> = vec![
+            Arc::new(Google::new(http.clone(), &config.google.api_url, config.google.oauth)),
+            Arc::new(Withings::new(http.clone(), &config.withings.api_url, config.withings.oauth)),
+            Arc::new(Hevy::new(http.clone(), &config.hevy_url, config.hevy_key)),
         ];
-        let app = Arc::new(App::new(pool.clone(), clock, providers));
+        if config.has_demo {
+            providers.push(Arc::new(Demo));
+        }
+        let settings = Settings {
+            zone: config.zone,
+            encryption_key: config.encryption_key,
+            heartbeat_url: config.heartbeat_url,
+        };
+        let app = Arc::new(App::new(pool.clone(), Clock::system(), http, providers, settings));
+        keys::configure(&app, &config.owner_key).await?;
         app.start().await?;
 
         let settings =

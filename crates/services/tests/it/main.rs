@@ -1,14 +1,6 @@
-//! Runs the services against PostgreSQL. `DATABASE_URL` names a server where every test creates and drops
-//! its own database.
-
-#![allow(clippy::needless_pass_by_value)] // JSON literals are written in place.
+#![allow(clippy::unwrap_used)]
 
 mod connections;
-mod corrections;
-mod ingestion;
-mod replay;
-mod scalars;
-mod schedules;
+mod pushes;
 mod support;
-mod sync;
-mod sync_jobs;
+mod syncs;

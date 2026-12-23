@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO streams (source_id, code) VALUES ($1, $2)\n         ON CONFLICT (source_id, code) DO UPDATE SET code = EXCLUDED.code RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e6b259c112a4733aa76caeca72cdaaa0df5a232c44ceb621c7f69c9db57b8c3e"
+}

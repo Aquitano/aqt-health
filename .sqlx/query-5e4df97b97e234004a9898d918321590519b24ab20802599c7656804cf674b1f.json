@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE batches SET normalizer_version = $2, skipped = COALESCE($3, skipped) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e4df97b97e234004a9898d918321590519b24ab20802599c7656804cf674b1f"
+}

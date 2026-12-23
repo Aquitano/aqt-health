@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM daily USING UNNEST($1::int[], $2::date[]) AS old(series_id, date)\n             WHERE daily.series_id = old.series_id AND daily.date = old.date",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "DateArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f65502951454173b051404ee8b2b4b33b94d5abba733cc3adc5d94ee810fc534"
+}

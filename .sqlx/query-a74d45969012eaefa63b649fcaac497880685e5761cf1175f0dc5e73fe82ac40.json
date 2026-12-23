@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT samples.series_id AS series, ranked.rank AS \"rank!\", samples.at, samples.value\n           FROM UNNEST($1::int[], $2::int[]) AS ranked(id, rank)\n           JOIN samples ON samples.series_id = ranked.id\n           WHERE samples.at >= $3 AND samples.at < $4 ORDER BY samples.at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "samples",
+            "name": "series_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rank!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "samples",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "value",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "samples",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "a74d45969012eaefa63b649fcaac497880685e5761cf1175f0dc5e73fe82ac40"
+}

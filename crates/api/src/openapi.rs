@@ -7,31 +7,26 @@ use utoipa_axum::router::OpenApiRouter;
 use crate::error::ErrorResponse;
 
 /// Groups of endpoints in the document.
-pub const ADMIN: &str = "Admin";
-pub const INGESTION: &str = "Ingestion";
-pub const PROVIDERS: &str = "Providers";
 pub const READ: &str = "Read";
+pub const RECORDS: &str = "Records";
+pub const SOURCES: &str = "Sources";
+pub const SERVER: &str = "Server";
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
         title = "aqt-health",
-        version = "0.0.1",
-        description = "Personal health data hub API for normalized ingestion, provider OAuth and sync workflows, \
-                       metric reads, and local administration.",
-    ),
-    servers(
-        (url = "/", description = "Same-origin deployment"),
-        (url = "http://localhost:8080", description = "Local development"),
+        description = "One person's health data from every service and device, with one source counting where \
+                       several measured the same.",
     ),
     tags(
-        (name = ADMIN, description = "Health checks and ingestion administration."),
-        (name = INGESTION, description = "Normalized health batch ingestion for trusted clients and provider adapters."),
-        (name = PROVIDERS, description = "Provider discovery, OAuth connection, status, and synchronization workflows."),
-        (name = READ, description = "Metric catalog and read endpoints for health data queries."),
+        (name = READ, description = "Health data by day, over time, and in detail."),
+        (name = RECORDS, description = "Sending records, and the documents as they are stored."),
+        (name = SOURCES, description = "Connecting accounts and syncing them."),
+        (name = SERVER, description = "Health check and API keys."),
     ),
     components(schemas(ErrorResponse)),
-    security(("bearerApiKey" = [])),
+    security(("key" = [])),
     modifiers(&BearerApiKey),
 )]
 struct Document;
@@ -43,14 +38,15 @@ impl Modify for BearerApiKey {
         let scheme = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
             .description(Some(
-                "Use `Authorization: Bearer <api-key>` with an API key registered in aqt-health.",
+                "`Authorization: Bearer <key>`. A `reader` key reads health data, an `ingest` key only sends records, \
+                 and an `owner` key does everything.",
             ))
             .build();
         document
             .components
             .get_or_insert_default()
             .security_schemes
-            .insert("bearerApiKey".to_owned(), RefOr::T(SecurityScheme::Http(scheme)));
+            .insert("key".to_owned(), RefOr::T(SecurityScheme::Http(scheme)));
     }
 }
 
@@ -93,9 +89,9 @@ pub fn complete(document: &mut OpenApi) {
 
 fn describe_error(status: &str) -> Option<&'static str> {
     Some(match status {
-        "400" => "Request validation failed",
+        "400" => "The request is invalid",
         "401" => "Missing or invalid API key",
-        "403" => "This operation requires an owner key",
+        "403" => "The role of this API key does not allow this",
         "404" => "Resource not found",
         "409" => "Request conflicts with current state",
         "413" => "Request body exceeds the configured size limit",
@@ -106,8 +102,8 @@ fn describe_error(status: &str) -> Option<&'static str> {
 }
 
 fn operations(document: &mut OpenApi) -> impl Iterator<Item = &mut Operation> {
-    document.paths.paths.values_mut().flat_map(|PathItem { get, put, post, delete, .. }| {
-        [get, put, post, delete].into_iter().filter_map(Option::as_mut)
+    document.paths.paths.values_mut().flat_map(|PathItem { get, patch, post, delete, .. }| {
+        [get, patch, post, delete].into_iter().filter_map(Option::as_mut)
     })
 }
 

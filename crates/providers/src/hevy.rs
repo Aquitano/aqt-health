@@ -1,254 +1,273 @@
-use std::borrow::Cow;
+use std::collections::HashSet;
+use std::time::Duration;
 
+use aqt_core::documents::{Content, Document, Exercise, Set, Workout};
+use aqt_core::facts::{Fact, Invalid, Normalized, Origin, Request, Skipped, Update};
 use aqt_core::provider::HEVY;
-use aqt_core::record::wire::{Deletion, Record, Workout, WorkoutExercise, WorkoutSet};
-use aqt_core::time::{Timestamp, format_instant, parse_instant};
-use aqt_core::validation::ValidationIssue;
+use aqt_core::time::{Timestamp, format_instant};
 use async_trait::async_trait;
 use chrono::{SubsecRound, TimeDelta};
 use reqwest::{Client, StatusCode};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
+use crate::api::{Api, Refusal, Service, check_http_status};
 use crate::json::Fields;
-use crate::{
-    DataType, ErrorKind, Fetched, Provider, ProviderError, ProviderInfo, REQUEST_INTERVAL, Window, Windowing,
-    http,
+use crate::{Access, Answer, ErrorKind, Fetching, Page, Provider, ProviderError, Stream};
+
+const PAGE_SIZE: &str = "10";
+const EVENTS: &str = "v1/workouts/events";
+
+static STREAMS: &[Stream] = &[Stream { code: "workouts", fetching: Fetching::Changes }];
+
+static SERVICE: Service = Service {
+    name: "Hevy",
+    interval: Duration::from_millis(500),
+    check: |status, _| match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Refusal {
+            kind: ErrorKind::CredentialsRefused,
+            detail: Some("check the API key and the account's Pro access".to_owned()),
+        }),
+        _ => check_http_status(status),
+    },
 };
 
-const MAX_PAGE_SIZE: u32 = 10;
-const MAX_PAGES: i32 = 10_000;
-
-static INFO: ProviderInfo = ProviderInfo {
-    code: HEVY,
-    display_name: "Hevy",
-    vendor: "Hevy",
-    setup_advice: "Set AQT_HEALTH_HEVY_API_KEY on the server",
-    default_instance_id: "hevy-me",
-    data_types: &[DataType {
-        code: "workouts",
-        cache_key: "workouts",
-        windowing: Windowing::FullRange,
-        always_refresh: true,
-    }],
-    max_sync_range_days: 31,
-    supports_page_size: true,
-    reports_empty_data_types: false,
-    syncs_whole_history_first: true,
-};
-
-/// Reads the feed of changed and deleted workouts of the one account the server has an API key for.
+/// The feed of changed and deleted workouts of the one account the server has an API key for.
 pub struct Hevy {
-    http: Client,
+    api: Api,
     api_key: String,
-    api_base_url: String,
 }
 
 impl Hevy {
-    pub fn new(http: Client, api_key: String, api_base_url: String) -> Self {
-        Self { http, api_key, api_base_url }
-    }
-
-    async fn read_page(&self, since: &str, page: i32, page_size: u32) -> Result<String, ProviderError> {
-        let url = http::with_query(
-            &format!("{}/v1/workouts/events", self.api_base_url),
-            &[("since", since), ("page", &page.to_string()), ("pageSize", &page_size.to_string())],
-        );
-        let failed = |error| {
-            let message = format!("Hevy request failed: {}", http::describe(error));
-            ProviderError::new(ErrorKind::Retryable, "hevy_sync_failed", message)
-        };
-        let request = self.http.get(url).header("api-key", &self.api_key);
-        let response = http::send(request, is_temporary).await.map_err(failed)?;
-        if !response.status().is_success() {
-            return Err(refused(response.status()));
-        }
-        response.text().await.map_err(failed)
+    pub fn new(http: Client, base_url: &str, api_key: String) -> Self {
+        Self { api: Api::new(http, base_url, &SERVICE), api_key }
     }
 }
 
 #[async_trait]
 impl Provider for Hevy {
-    fn info(&self) -> &'static ProviderInfo {
-        &INFO
+    fn code(&self) -> &'static str {
+        HEVY
     }
 
-    fn missing_settings(&self) -> Vec<ValidationIssue> {
-        if self.api_key.trim().is_empty() {
-            vec![ValidationIssue::required("hevy.apiKey")]
-        } else {
-            Vec::new()
-        }
+    fn name(&self) -> &'static str {
+        SERVICE.name
     }
 
-    async fn fetch(&self, _access_token: &str, window: &Window) -> Result<Fetched, ProviderError> {
+    fn streams(&self) -> &'static [Stream] {
+        STREAMS
+    }
+
+    fn access(&self) -> Access<'_> {
+        Access::Key { account: "me", is_configured: !self.api_key.is_empty() }
+    }
+
+    async fn fetch(
+        &self,
+        _stream: &str,
+        request: &Request,
+        _token: &str,
+    ) -> Result<Vec<Page>, ProviderError> {
+        let Request::Since(since) = request else {
+            return Err(ProviderError::new(ErrorKind::Rejected, format!("cannot answer {request:?}")));
+        };
         // Hevy leaves out what changed at `since` itself, so the request starts a second early.
-        let since = (window.from - TimeDelta::seconds(1)).trunc_subsecs(0).max(Timestamp::UNIX_EPOCH);
+        let since = (*since - TimeDelta::seconds(1)).trunc_subsecs(0).max(Timestamp::UNIX_EPOCH);
         let since = format_instant(since);
-        let page_size = window.page_size.unwrap_or(MAX_PAGE_SIZE).min(MAX_PAGE_SIZE);
-        let mut fetched = Fetched::default();
-        let mut page = 1;
-        loop {
-            let body = self.read_page(&since, page, page_size).await?;
-            let (raw, mut payload) = http::json_object(body).ok_or_else(invalid_page)?;
-            let page_count = int(&payload, "page_count")?
-                .filter(|count| (0..=MAX_PAGES).contains(count))
-                .ok_or_else(invalid_page)?;
-            let Some(Value::Array(events)) = payload.get_mut("events").map(Value::take) else {
-                return Err(invalid_page());
-            };
-            if int(&payload, "page")? != Some(page) || (page < page_count && events.is_empty()) {
-                return Err(invalid_page());
+        let call = |page: Option<&str>| {
+            let query = [("since", &*since), ("page", page.unwrap_or("1")), ("pageSize", PAGE_SIZE)];
+            self.api.get(EVENTS).header("api-key", &self.api_key).query(&query)
+        };
+        self.api.read_pages(call, next_page).await
+    }
+
+    fn normalize(&self, _stream: &str, answer: &Answer) -> Result<Normalized, ProviderError> {
+        let mut normalized = Normalized::default();
+        let mut seen = HashSet::new();
+        for page in &answer.pages {
+            let page = page.json()?;
+            // The newest change of a workout comes first, also across pages.
+            for event in page.items("events") {
+                let (id, facts) = read_event(event);
+                if id.is_some_and(|id| !seen.insert(id.to_owned())) {
+                    continue;
+                }
+                match (id, facts) {
+                    (Some(id), Ok(facts)) => {
+                        normalized.updates.push(Update { origin: Origin::Record(id.to_owned()), facts });
+                    }
+                    // What is stored of the workout stays.
+                    (id, Err(reason)) => normalized.skipped.push(Skipped::new(id, reason.to_string())),
+                    (None, Ok(_)) => normalized.skipped.push(Skipped::new(None, "an event names no workout")),
+                }
             }
-            fetched.pages.push(raw);
-            for event in events {
-                read_event(event, window, &mut fetched)?;
-            }
-            if page >= page_count {
-                return Ok(fetched);
-            }
-            page += 1;
-            tokio::time::sleep(REQUEST_INTERVAL).await;
         }
+        Ok(normalized)
     }
 }
 
-fn is_temporary(status: StatusCode) -> bool {
-    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+fn next_page(page: &str) -> serde_json::Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Page {
+        page: u32,
+        page_count: u32,
+    }
+    let Page { page, page_count } = serde_json::from_str(page)?;
+    Ok((page < page_count).then(|| (page + 1).to_string()))
 }
 
-fn refused(status: StatusCode) -> ProviderError {
-    let (code, advice) = match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => (
-            "hevy_key_rejected",
-            Some(
-                "Hevy rejected the API key. Check AQT_HEALTH_HEVY_API_KEY on the server and the \
-                 account's Pro access.",
-            ),
-        ),
-        StatusCode::TOO_MANY_REQUESTS => {
-            ("hevy_rate_limited", Some("Hevy rate limited the sync. Retry later."))
+/// The workout an event is about, and what it is now. A deleted one has no facts.
+fn read_event(event: &Value) -> (Option<&str>, Result<Vec<Fact>, Invalid>) {
+    match event.text("type") {
+        Some("deleted") => (event.text("id"), Ok(Vec::new())),
+        Some("updated") => {
+            let workout = &event["workout"];
+            (workout.text("id"), read_workout(workout).map(|fact| vec![fact]))
         }
-        _ => ("hevy_upstream_failed", None),
-    };
-    let kind = if is_temporary(status) { ErrorKind::Retryable } else { ErrorKind::Permanent };
-    let message = format!("Hevy returned HTTP {}", status.as_u16());
-    ProviderError { advice, ..ProviderError::new(kind, code, message) }
-}
-
-fn invalid_page() -> ProviderError {
-    let message = "Hevy returned an invalid workout page";
-    ProviderError::new(ErrorKind::Retryable, "hevy_invalid_response", message)
-        .with_advice("Hevy returned an invalid workout page. The sync did not advance.")
-}
-
-fn read_event(event: Value, window: &Window, fetched: &mut Fetched) -> Result<(), ProviderError> {
-    let is_deletion = match event.text("type").as_deref() {
-        Some("updated") => false,
-        Some("deleted") => true,
-        _ => return Err(invalid_page()),
-    };
-    let (record, changed_at) = if is_deletion {
-        (&event, instant(&event, "deleted_at")?)
-    } else {
-        let workout = event.object("workout").ok_or_else(invalid_page)?;
-        (workout, instant(workout, "updated_at")?)
-    };
-    if changed_at < window.from || window.to <= changed_at {
-        return Ok(());
+        _ => (None, Err("an event has an unknown type".into())),
     }
-    let id = required(record, "id")?;
-    // The newest change of a workout comes first, also across pages.
-    if fetched.changed_at.contains_key(&id) {
-        return Ok(());
-    }
-    fetched.records.push(if is_deletion {
-        let deleted_at = format_instant(changed_at);
-        Record::WorkoutDeletion(Deletion { provider_record_id: id.clone(), deleted_at })
-    } else {
-        Record::Workout(read_workout(id.clone(), record)?)
-    });
-    fetched.changed_at.insert(id, changed_at);
-    fetched.source_records.push(event);
-    Ok(())
 }
 
-fn read_workout(id: String, workout: &Value) -> Result<Workout, ProviderError> {
-    Ok(Workout {
-        provider_record_id: id,
-        start_at: format_instant(instant(workout, "start_time")?),
-        end_at: format_instant(instant(workout, "end_time")?),
-        title: optional_text(workout, "title")
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| "Workout".to_owned()),
-        activity_type: None,
-        notes: optional_text(workout, "description"),
-        routine_id: optional_text(workout, "routine_id"),
+fn read_workout(workout: &Value) -> Result<Fact, Invalid> {
+    let instant = |key: &str| workout.instant(key).ok_or_else(|| format!("the workout has no {key}"));
+    let details = Map::from_iter(
+        ["routine_id"].into_iter().filter_map(|key| Some((key.to_owned(), workout.text(key)?.into()))),
+    );
+    let content = Workout {
+        title: workout.text("title").unwrap_or("Workout").to_owned(),
+        activity: None,
+        notes: workout.text("description").map(str::to_owned),
         exercises: in_order(workout, "exercises")?
             .into_iter()
             .map(read_exercise)
             .collect::<Result<_, _>>()?,
-        details: None,
+        details: (!details.is_empty()).then_some(details),
+        ..Workout::default()
+    };
+    Fact::document(Document {
+        key: workout.text("id").map(str::to_owned),
+        start: instant("start_time")?,
+        end: Some(instant("end_time")?),
+        content: Content::Workout(Box::new(content)),
     })
 }
 
-fn read_exercise(exercise: &Value) -> Result<WorkoutExercise, ProviderError> {
-    Ok(WorkoutExercise {
-        title: required(exercise, "title")?,
-        exercise_template_id: optional_text(exercise, "exercise_template_id"),
-        superset_id: int(exercise, "superset_id")?.or(int(exercise, "supersets_id")?),
-        notes: optional_text(exercise, "notes"),
+fn read_exercise(exercise: &Value) -> Result<Exercise, Invalid> {
+    Ok(Exercise {
+        title: exercise.text("title").ok_or("an exercise has no title")?.to_owned(),
+        template_id: exercise.text("exercise_template_id").map(str::to_owned),
+        // Hevy documents one name and has sent the other.
+        superset_id: match optional(exercise, "superset_id", Fields::int)? {
+            None => optional(exercise, "supersets_id", Fields::int)?,
+            id => id,
+        },
+        notes: exercise.text("notes").map(str::to_owned),
         sets: in_order(exercise, "sets")?.into_iter().map(read_set).collect::<Result<_, _>>()?,
     })
 }
 
-fn read_set(set: &Value) -> Result<WorkoutSet, ProviderError> {
-    Ok(WorkoutSet {
-        kind: required(set, "type")?,
-        weight_kg: number(set, "weight_kg")?,
-        reps: int(set, "reps")?,
-        distance_meters: number(set, "distance_meters")?,
-        duration_seconds: number(set, "duration_seconds")?,
-        rpe: number(set, "rpe")?,
-        custom_metric: number(set, "custom_metric")?,
+fn read_set(set: &Value) -> Result<Set, Invalid> {
+    Ok(Set {
+        kind: set.text("type").ok_or("a set has no type")?.to_owned(),
+        weight_kg: optional(set, "weight_kg", Fields::double)?,
+        reps: optional(set, "reps", Fields::int)?,
+        distance_meters: optional(set, "distance_meters", Fields::double)?,
+        duration_seconds: optional(set, "duration_seconds", Fields::double)?,
+        rpe: optional(set, "rpe", Fields::double)?,
+        custom_metric: optional(set, "custom_metric", Fields::double)?,
     })
 }
 
 /// The items of a list by their `index`. Those without one come first.
-fn in_order<'a>(record: &'a Value, key: &str) -> Result<Vec<&'a Value>, ProviderError> {
-    let items = record.get(key).and_then(Value::as_array).ok_or_else(invalid_page)?;
-    let mut indexed = items
-        .iter()
-        .map(|item| Ok((int(item, "index")?, item)))
-        .collect::<Result<Vec<_>, ProviderError>>()?;
-    indexed.sort_by_key(|(index, _)| *index);
-    Ok(indexed.into_iter().map(|(_, item)| item).collect())
+fn in_order<'a>(record: &'a Value, key: &str) -> Result<Vec<&'a Value>, Invalid> {
+    let items = record.get(key).and_then(Value::as_array).ok_or_else(|| format!("the {key} are missing"))?;
+    let mut items: Vec<&Value> = items.iter().collect();
+    items.sort_by_key(|item| item.int("index"));
+    Ok(items)
 }
 
-fn required(record: &Value, key: &str) -> Result<String, ProviderError> {
-    optional_text(record, key).filter(|text| !text.trim().is_empty()).ok_or_else(invalid_page)
-}
-
-fn optional_text(record: &Value, key: &str) -> Option<String> {
-    record.text(key).map(Cow::into_owned)
-}
-
-fn instant(record: &Value, key: &str) -> Result<Timestamp, ProviderError> {
-    parse_instant(&required(record, key)?).ok_or_else(invalid_page)
-}
-
-fn int(record: &Value, key: &str) -> Result<Option<i32>, ProviderError> {
-    readable(record, key, record.int(key))
-}
-
-fn number(record: &Value, key: &str) -> Result<Option<f64>, ProviderError> {
-    readable(record, key, record.double(key))
-}
-
-/// A sync that skipped an odd value would delete it from a stored workout, so the page is refused.
-fn readable<T>(record: &Value, key: &str, value: Option<T>) -> Result<Option<T>, ProviderError> {
-    let is_missing = record.get(key).is_none_or(Value::is_null);
-    if value.is_some() || is_missing { Ok(value) } else { Err(invalid_page()) }
+/// Tells a value that is missing from one that cannot be read. Leaving that out would delete it from a workout
+/// that is stored.
+fn optional<T>(record: &Value, key: &str, read: fn(&Value, &str) -> Option<T>) -> Result<Option<T>, Invalid> {
+    match read(record, key) {
+        None if record.get(key).is_some_and(|value| !value.is_null()) => {
+            Err(format!("{key} cannot be read").into())
+        }
+        value => Ok(value),
+    }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use aqt_core::time::parse_instant;
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::{
+        answer, answer_in_order, client, facts_json, json as respond, query, requests, server,
+    };
+
+    fn workout(id: &str, weight: &Value) -> Value {
+        json!({"type": "updated", "workout": {
+            "id": id, "title": "Push", "description": "", "routine_id": "r1",
+            "start_time": "2026-04-01T17:00:00+00:00", "end_time": "2026-04-01T18:00:00+00:00",
+            "updated_at": "2026-04-01T18:01:00Z",
+            "exercises": [{"index": 0, "title": "Bench Press", "exercise_template_id": "79D0BB3A",
+                "superset_id": null, "notes": "", "sets": [
+                    {"index": 1, "type": "normal", "weight_kg": weight, "reps": 5, "rpe": null},
+                    {"index": 0, "type": "warmup", "weight_kg": 40, "reps": 8}]}],
+        }})
+    }
+
+    fn normalize(events: &Value) -> Normalized {
+        let hevy = Hevy::new(client(), "", String::new());
+        let request = Request::Since(Timestamp::UNIX_EPOCH);
+        hevy.normalize("workouts", &answer(request, [json!({"events": events})])).unwrap()
+    }
+
+    #[test]
+    fn the_newest_change_of_a_workout_counts() {
+        let normalized = normalize(&json!([
+            workout("a", &json!(82.5)),
+            {"type": "deleted", "id": "b", "deleted_at": "2026-04-02T00:00:00Z"},
+            workout("a", &json!(80)),
+            workout("b", &json!(60)),
+        ]));
+        let ids: Vec<_> =
+            normalized.updates.iter().map(|update| (update.origin.key(), update.facts.len())).collect();
+        assert_eq!(ids, [("a".to_owned(), 1), ("b".to_owned(), 0)]);
+        assert_eq!(
+            facts_json(&normalized),
+            json!([{"type": "workout", "start": "2026-04-01T17:00:00Z", "end": "2026-04-01T18:00:00Z", "data": {
+                "title": "Push",
+                "exercises": [{"title": "Bench Press", "templateId": "79D0BB3A", "sets": [
+                    {"type": "warmup", "weightKg": 40.0, "reps": 8},
+                    {"type": "normal", "weightKg": 82.5, "reps": 5},
+                ]}],
+                "details": {"routine_id": "r1"},
+            }}])
+        );
+    }
+
+    #[test]
+    fn a_workout_with_an_unreadable_value_is_reported_and_not_replaced() {
+        let normalized = normalize(&json!([workout("a", &json!("heavy")), workout("b", &json!(60))]));
+        assert_eq!(normalized.updates.len(), 1);
+        assert_eq!(normalized.skipped, [Skipped::new(Some("a"), "weight_kg cannot be read")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asks_for_every_page_from_a_second_before_the_last_change() {
+        let server = server().await;
+        let page = |page| respond(json!({"page": page, "page_count": 2, "events": []}));
+        answer_in_order(&server, [page(1), page(2)]).await;
+        let hevy = Hevy::new(client(), &server.uri(), "key".to_owned());
+        let since = parse_instant("2026-04-01T12:00:00.5Z").unwrap();
+        let pages = hevy.fetch("workouts", &Request::Since(since), "").await.unwrap();
+        assert_eq!(pages.len(), 2);
+        let sent = requests(&server).await;
+        assert_eq!(sent[1].headers["api-key"], "key");
+        assert_eq!(query(&sent[1])["page"], "2");
+        assert_eq!(query(&sent[1])["since"], "2026-04-01T11:59:59Z");
+    }
+}

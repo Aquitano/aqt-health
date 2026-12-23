@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE WHEN $5 THEN date_trunc('hour', buckets.at, $6) ELSE buckets.at END AS \"at!\", series.segment,\n                  sum(buckets.count) AS \"count!\", sum(buckets.sum) AS \"sum!\", min(buckets.min) AS \"min!\",\n                  max(buckets.max) AS \"max!\"\n           FROM series JOIN buckets ON buckets.series_id = series.id\n           WHERE series.metric = $1 AND ($2::text IS NULL OR series.context = $2)\n             AND buckets.at >= $3 AND buckets.at < $4\n           GROUP BY 1, series.segment",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "segment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "sum!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "min!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "max!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "93f6899c365bfaab578cff1b0b71b1941a8864b2ebc8d34d50bd327f1485e205"
+}

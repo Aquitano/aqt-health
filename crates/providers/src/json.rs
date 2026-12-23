@@ -1,28 +1,23 @@
-//! Reads fields of provider JSON. A missing field and one of the wrong type both read as `None`, so an odd
-//! record is skipped instead of failing the whole window.
+//! Reads fields of provider JSON. A missing field and one of the wrong type both read as `None`.
 
-use std::borrow::Cow;
-
+use aqt_core::time::{Timestamp, parse_instant};
 use serde_json::Value;
 
 pub trait Fields {
     fn object(&self, key: &str) -> Option<&Value>;
     /// The items of an array. Empty when the field is missing.
     fn items(&self, key: &str) -> &[Value];
-    /// A string, or a number or boolean as it is written.
-    fn text(&self, key: &str) -> Option<Cow<'_, str>>;
-    fn flag(&self, key: &str) -> Option<bool>;
+    /// A string that is not blank.
+    fn text(&self, key: &str) -> Option<&str>;
+    fn flag(&self, key: &str) -> bool;
     /// A whole number, which may be written as a string.
     fn long(&self, key: &str) -> Option<i64>;
     /// A finite number, which may be written as a string.
     fn double(&self, key: &str) -> Option<f64>;
+    fn instant(&self, key: &str) -> Option<Timestamp>;
 
     fn int(&self, key: &str) -> Option<i32> {
         self.long(key)?.try_into().ok()
-    }
-
-    fn non_negative(&self, key: &str) -> Option<i64> {
-        self.long(key).filter(|value| *value >= 0)
     }
 }
 
@@ -35,12 +30,12 @@ impl Fields for Value {
         self.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
     }
 
-    fn text(&self, key: &str) -> Option<Cow<'_, str>> {
-        text(self.get(key)?)
+    fn text(&self, key: &str) -> Option<&str> {
+        self.get(key)?.as_str().filter(|text| !text.trim().is_empty())
     }
 
-    fn flag(&self, key: &str) -> Option<bool> {
-        self.text(key)?.parse().ok()
+    fn flag(&self, key: &str) -> bool {
+        self.get(key).and_then(Value::as_bool).unwrap_or_default()
     }
 
     fn long(&self, key: &str) -> Option<i64> {
@@ -54,14 +49,9 @@ impl Fields for Value {
     fn double(&self, key: &str) -> Option<f64> {
         number(self.get(key)?)
     }
-}
 
-pub fn text(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::String(text) => Some(Cow::Borrowed(text)),
-        Value::Number(number) => Some(Cow::Owned(number.to_string())),
-        Value::Bool(flag) => Some(Cow::Borrowed(if *flag { "true" } else { "false" })),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    fn instant(&self, key: &str) -> Option<Timestamp> {
+        parse_instant(self.text(key)?)
     }
 }
 

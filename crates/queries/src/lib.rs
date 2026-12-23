@@ -1,23 +1,16 @@
-//! Everything the API reads. SQL maps straight to the models the API returns.
-//!
-//! Criteria hold validated values. Functions never read the clock, so callers resolve words such as
-//! `today` before they ask.
+//! What the API reads. Where several sources measured the same thing, one of them counts, as `core::resolve`
+//! says.
 
-pub mod activity;
-pub mod batches;
-pub mod blood_pressure;
-pub mod criteria;
-pub mod daily_metrics;
-pub mod dashboard;
-pub mod data_points;
-mod day_workouts;
+pub mod brief;
+pub mod days;
+pub mod documents;
 pub mod exercises;
-pub mod health_day;
-pub mod morning_brief;
-pub mod page;
-pub mod scalars;
+pub mod metrics;
+mod range;
 pub mod sleep;
-pub mod source;
-pub mod steps;
-pub mod trends;
+pub mod sources;
+pub mod syncs;
+pub mod values;
 pub mod workouts;
+
+pub use range::Days;

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sources SET credentials = $3, token_expires_at = $4, scope = COALESCE($5, scope)\n         WHERE id = $1 AND credentials = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac2695098ad6f97fdb822475b13e57e54b2d765ba45d9125e5f1a641953c4751"
+}

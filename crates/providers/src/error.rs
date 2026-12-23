@@ -1,40 +1,38 @@
+/// What to do about a failed request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The access token was refused. A refreshed one may work.
+    /// The access token was refused. A new one may work.
     Unauthorized,
-    /// The refresh token was refused. The user has to connect again.
-    InvalidRefreshToken,
-    /// A later attempt may work.
-    Retryable,
-    /// Every attempt fails until someone changes something.
-    Permanent,
+    /// The credentials were refused. The user has to connect the account again or replace the key.
+    CredentialsRefused,
+    /// The provider wants fewer requests.
+    RateLimited,
+    /// No answer came, so other requests will not get one either.
+    Unreachable,
+    /// The provider could not answer now.
+    Unavailable,
+    /// The provider has nothing at this address.
+    NotFound,
+    /// The provider refuses this request.
+    Rejected,
+    /// The answer is not what the provider documents.
+    InvalidAnswer,
 }
 
-/// A failed request to a provider. The message goes to the log only and never contains a token.
-#[derive(Debug, thiserror::Error)]
+/// A failed request to a provider. The message never contains a token.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct ProviderError {
     pub kind: ErrorKind,
-    /// Stable code that clients see, such as `hevy_rate_limited`.
-    pub code: &'static str,
     pub message: String,
-    /// What to tell the user, when the provider knows more than that the sync failed.
-    pub advice: Option<&'static str>,
-    /// Values for the log, such as the provider's own status code.
-    pub context: Vec<(&'static str, String)>,
 }
 
 impl ProviderError {
-    pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<String>) -> Self {
-        Self { kind, code, message: message.into(), advice: None, context: Vec::new() }
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
     }
 
-    /// Shows `advice` to the user instead of a general message.
-    pub fn with_advice(self, advice: &'static str) -> Self {
-        Self { advice: Some(advice), ..self }
-    }
-
-    pub fn is_retryable(&self) -> bool {
-        self.kind != ErrorKind::Permanent
+    pub fn invalid_answer(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidAnswer, message)
     }
 }

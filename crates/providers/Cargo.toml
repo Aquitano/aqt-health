@@ -1,5 +1,6 @@
 [package]
 name = "aqt-providers"
+description = "Fetches from the services health data comes from, and turns their answers into facts."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +10,9 @@ publish.workspace = true
 aqt-core.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
-hex.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

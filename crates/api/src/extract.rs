@@ -1,25 +1,16 @@
 use aqt_core::validation::IssueCode;
+use aqt_queries::workouts::Notes;
+use aqt_storage::keys::{Key, Role};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
-use utoipa::openapi::Required;
-use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn};
-use utoipa::openapi::schema::{ObjectBuilder, Type};
 
 use crate::error::ApiError;
 
 /// The whole body, up to the size limit.
-pub struct Body(Bytes);
-
-impl Body {
-    /// Parses JSON, whatever content type the client declared.
-    pub fn json<T: DeserializeOwned>(&self) -> Result<T, ApiError> {
-        serde_json::from_slice(&self.0)
-            .map_err(|error| ApiError::invalid_field("body", IssueCode::InvalidFormat, error.to_string()))
-    }
-}
+pub struct Body(pub Bytes);
 
 impl<S: Send + Sync> FromRequest<S> for Body {
     type Rejection = ApiError;
@@ -32,13 +23,17 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     }
 }
 
+/// A JSON body, whatever content type the client declared.
 pub struct JsonBody<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for JsonBody<T> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        Body::from_request(request, state).await?.json().map(Self)
+        let Body(json) = Body::from_request(request, state).await?;
+        serde_json::from_slice(&json)
+            .map(Self)
+            .map_err(|error| ApiError::invalid_field("body", IssueCode::InvalidFormat, error.to_string()))
     }
 }
 
@@ -58,43 +53,30 @@ impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Path<T>
     }
 }
 
-/// The trimmed `Idempotency-Key` header. A blank key is the same as none.
-pub struct IdempotencyKey(pub Option<String>);
+/// The query string. Unknown parameters are refused, because a misspelled one would silently change the answer.
+pub struct Query<T>(pub T);
 
-impl<S: Sync> FromRequestParts<S> for IdempotencyKey {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        let key = parts.headers.get("idempotency-key").and_then(|key| key.to_str().ok()).map(str::trim);
-        Ok(Self(key.filter(|key| !key.is_empty()).map(str::to_owned)))
-    }
-}
-
-/// The `{id}` segment of the path.
-pub struct RowId(pub i32);
-
-impl<S: Send + Sync> FromRequestParts<S> for RowId {
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Query<T> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        let Path(id) = Path::<String>::from_request_parts(parts, state).await?;
-        let id = id.parse().ok().filter(|id| *id > 0);
-        id.map(Self).ok_or_else(|| {
-            ApiError::invalid_field("id", IssueCode::InvalidFormat, "must be a positive integer")
-        })
+        axum::extract::Query::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Query(parameters)| Self(parameters))
+            .map_err(|rejection| {
+                ApiError::invalid_field("query", IssueCode::InvalidFormat, rejection.body_text())
+            })
     }
 }
 
-impl utoipa::IntoParams for IdempotencyKey {
-    fn into_params(_: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
-        let description = "Optional key chosen by the client. Repeating a request with the same key returns the \
-                           result of the first request instead of doing the work again.";
-        let header = ParameterBuilder::new()
-            .name("Idempotency-Key")
-            .parameter_in(ParameterIn::Header)
-            .required(Required::False)
-            .description(Some(description))
-            .schema(Some(ObjectBuilder::new().schema_type(Type::String)));
-        vec![header.build()]
+/// How much the key of a request may see.
+pub struct Viewer(pub Notes);
+
+impl<S: Sync> FromRequestParts<S> for Viewer {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        let is_owner = parts.extensions.get::<Key>().is_some_and(|key| key.role == Role::Owner);
+        Ok(Self(if is_owner { Notes::Shown } else { Notes::Hidden }))
     }
 }

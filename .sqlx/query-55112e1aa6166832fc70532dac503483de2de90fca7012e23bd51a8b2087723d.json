@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sources\n             (provider, account, status, credentials, token_expires_at, scope, created_at, connected_at)\n         VALUES ($1, $2, 'connected', $3, $4, $5, $6, $6)\n         ON CONFLICT (provider, account) DO UPDATE\n         SET status = 'connected', credentials = EXCLUDED.credentials, scope = EXCLUDED.scope,\n             token_expires_at = EXCLUDED.token_expires_at, connected_at = EXCLUDED.connected_at\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "55112e1aa6166832fc70532dac503483de2de90fca7012e23bd51a8b2087723d"
+}

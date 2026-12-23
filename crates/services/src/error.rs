@@ -9,15 +9,10 @@ pub enum Error {
     #[error("{}", describe(.0))]
     Validation(Vec<ValidationIssue>),
     #[error("{0}")]
-    NotFound(String),
-    #[error("{message}")]
-    Conflict { code: Cow<'static, str>, message: String, retryable: bool },
-    /// The server is missing a setting that only its owner can add.
-    #[error("{message}")]
-    Configuration { code: Cow<'static, str>, message: String, details: Vec<ValidationIssue> },
-    /// A sync failed because of the provider.
-    #[error("{message}")]
-    Upstream { code: Cow<'static, str>, message: String, retryable: bool },
+    NotFound(Cow<'static, str>),
+    /// The state of something does not allow it now.
+    #[error("{0}")]
+    Conflict(Cow<'static, str>),
     #[error(transparent)]
     Provider(#[from] ProviderError),
     #[error(transparent)]
@@ -29,18 +24,12 @@ impl Error {
         Self::Validation(vec![ValidationIssue::new(field, code, message)])
     }
 
-    pub fn conflict(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
-        Self::Conflict { code: code.into(), message: message.into(), retryable: false }
+    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::NotFound(message.into())
     }
 
-    /// Whether the same operation may succeed later without anyone changing something.
-    pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::Validation(_) | Self::NotFound(_) | Self::Configuration { .. } => false,
-            Self::Conflict { retryable, .. } | Self::Upstream { retryable, .. } => *retryable,
-            Self::Provider(error) => error.is_retryable(),
-            Self::Database(_) => true,
-        }
+    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Conflict(message.into())
     }
 }
 

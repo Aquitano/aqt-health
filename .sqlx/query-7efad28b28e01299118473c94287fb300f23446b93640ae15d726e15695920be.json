@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH expired AS (DELETE FROM oauth_states WHERE expires_at < $3)\n         INSERT INTO oauth_states (state, provider, expires_at) VALUES ($1, $2, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7efad28b28e01299118473c94287fb300f23446b93640ae15d726e15695920be"
+}

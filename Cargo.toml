@@ -53,11 +53,7 @@ bytes = "1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = "0.10.4"
 clap = { version = "4.6.10", features = ["derive"] }
-form_urlencoded = "1.2.3"
 futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
-hex = "0.4.3"
-humantime = "2.4.0"
-indexmap = "2.15.0"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics", "logs"] }
 opentelemetry-appender-tracing = { version = "0.33.1", default-features = false, features = ["experimental_span_attributes"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "internal-logs", "reqwest-blocking-client", "metrics", "logs"] }
@@ -66,11 +62,10 @@ rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "query", "http2"] }
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
-# Some record IDs are hashes of the provider's JSON, so keys keep their order and numbers their exact value.
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 serde_with = { version = "3.25.0", default-features = false, features = ["macros"] }
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "chrono", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "chrono", "json", "uuid"] }
 strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
@@ -79,7 +74,8 @@ tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["json"] }
 url = "2.5.9"
-utoipa = { version = "6.0.0", features = ["chrono", "axum_extras"] }
+utoipa = { version = "6.0.0", features = ["chrono", "axum_extras", "uuid"] }
 utoipa-axum = "0.3.0"
-uuid = { version = "1.29.3", features = ["v4"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
 wiremock = "0.6.5"
+zstd = "0.13.3"

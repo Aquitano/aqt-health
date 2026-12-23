@@ -1,7 +1,7 @@
 # ADR 0002: Rust backend
 
 Date: 2026-12-23
-Status: Accepted
+Status: Accepted. ADR 0003 replaces decisions 3 to 5
 
 ## Context
 

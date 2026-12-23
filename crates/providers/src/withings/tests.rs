@@ -1,163 +1,161 @@
-use serde_json::{Value, json};
-use wiremock::{MockServer, ResponseTemplate};
+use aqt_core::time::parse_instant;
+use serde_json::json;
 
 use super::*;
-use crate::ErrorKind;
-use crate::testing::{answer_in_order, at, client, form, json, requests, settings, window};
+use crate::testing::{
+    answer, answer_in_order, client, days as request_days, facts_json, form, json as respond, requests,
+    server, settings,
+};
 
-const DAY: (&str, &str) = ("2026-04-01T00:00:00Z", "2026-04-02T00:00:00Z");
-
-async fn start(answers: impl IntoIterator<Item = ResponseTemplate>) -> (MockServer, Withings) {
-    let server = MockServer::start().await;
-    answer_in_order(&server, answers).await;
-    let withings = Withings::new(client(), settings(&server));
-    (server, withings)
+fn normalize(stream: &str, field: &str, records: &Value) -> Value {
+    let answer =
+        answer(request_days("2026-04-01", "2026-04-01"), [json!({"status": 0, "body": { field: records }})]);
+    let reading = withings("").normalize(stream, &answer).unwrap();
+    facts_json(&reading)
 }
 
-fn answer(body: Value) -> ResponseTemplate {
-    let mut answer = json!({ "status": 0 });
-    answer["body"] = body;
-    json(answer)
+fn withings(url: &str) -> Withings {
+    let empty = String::new;
+    let settings = OAuthSettings {
+        client_id: empty(),
+        client_secret: empty(),
+        redirect_uri: empty(),
+        token_url: empty(),
+        authorization_url: empty(),
+    };
+    Withings::new(client(), url, settings)
 }
 
-#[tokio::test(start_paused = true)]
-async fn measures_are_read_page_by_page_up_to_the_last_second_of_the_window() {
-    let page =
-        |id: i32| json!([{ "grpid": id, "date": 1_775_001_600, "measures": [{ "type": 1, "value": 80 }] }]);
-    let (server, withings) = start([
-        answer(json!({ "measuregrps": page(1), "more": 1, "offset": 25 })),
-        answer(json!({ "measuregrps": page(2), "more": 0 })),
-        answer(json!({ "measuregrps": [] })),
-    ])
-    .await;
-    let fetched = withings.fetch("token", &window(&withings, MEASURES, DAY.0, DAY.1)).await.unwrap();
-    assert_eq!((fetched.pages.len(), fetched.source_records.len(), fetched.records.len()), (2, 2, 2));
-    withings.fetch("token", &window(&withings, MEASURES, DAY.0, "2026-04-02T00:00:00.500Z")).await.unwrap();
-
-    let requests = requests(&server).await;
-    assert_eq!(requests[0].url.path(), "/v2/measure");
-    assert_eq!(requests[0].headers["authorization"], "Bearer token");
-    let forms: Vec<_> = requests.iter().map(form).collect();
-    assert_eq!((&*forms[0]["action"], &*forms[0]["category"]), ("getmeas", "1"));
-    assert_eq!(forms[0]["meastypes"], "1,5,6,8,9,10,11,76,77,88,91,155,168,169,170,173,174,175,226");
-    assert_eq!((&*forms[0]["startdate"], &*forms[0]["enddate"]), ("1775001600", "1775087999"));
-    assert_eq!((forms[0].get("offset"), &*forms[1]["offset"]), (None, "25"));
-    assert_eq!(forms[2]["enddate"], "1775088000");
+/// Metric or metric and segment, with the value.
+fn values(facts: &Value) -> Vec<(String, f64)> {
+    let name = |fact: &Value| match fact["segment"].as_str() {
+        Some(segment) => format!("{}/{segment}", fact["metric"].as_str().unwrap()),
+        None => fact["metric"].as_str().unwrap().to_owned(),
+    };
+    facts.as_array().unwrap().iter().map(|fact| (name(fact), fact["value"].as_f64().unwrap())).collect()
 }
 
-#[tokio::test(start_paused = true)]
-async fn daily_data_is_read_by_date() {
-    let (server, withings) = start([answer(json!({})), answer(json!({}))]).await;
-    for (data_type, path, action, field) in [
-        (ACTIVITY, "/v2/measure", "getactivity", "totalcalories"),
-        (SLEEP_SUMMARY, "/v2/sleep", "getsummary", "rmssd_start_avg"),
-    ] {
-        let window = window(&withings, data_type, "2026-04-01T12:00:00Z", "2026-04-03T00:00:00Z");
-        withings.fetch("token", &window).await.unwrap();
-        let request = requests(&server).await.pop().unwrap();
-        let form = form(&request);
-        assert_eq!((request.url.path(), &*form["action"]), (path, action));
-        assert_eq!((&*form["startdateymd"], &*form["enddateymd"]), ("2026-04-01", "2026-04-02"));
-        assert!(form["data_fields"].split(',').any(|requested| requested == field));
-    }
+fn named(values: &[(&str, f64)]) -> Vec<(String, f64)> {
+    values.iter().map(|(name, value)| ((*name).to_owned(), *value)).collect()
 }
 
-#[tokio::test(start_paused = true)]
-async fn sleep_is_read_in_days_from_the_day_before_and_a_repeated_segment_is_kept_once() {
-    let crossing = json!({ "startdate": 1_775_000_400, "enddate": 1_775_002_800, "state": 2 });
-    let first = json!({ "startdate": 1_774_998_000, "enddate": 1_775_000_400, "state": 1 });
-    let last = json!({ "startdate": 1_775_002_800, "enddate": 1_775_006_400, "state": 3 });
-    let days = [json!({ "series": [first, crossing] }), json!({ "series": [crossing, last] })];
-    let (server, withings) = start(days.map(answer)).await;
-    let fetched = withings.fetch("token", &window(&withings, SLEEP, DAY.0, DAY.1)).await.unwrap();
-    assert_eq!(fetched.source_records.len(), 3);
-    assert_eq!(fetched.records.len(), 1);
-    assert_eq!(fetched.records[0].provider_record_id(), Some("withings:sleep:1774998000:1775006400"));
-    let ranges = [("1774915200", "1775001599"), ("1775001600", "1775087999")];
-    for (request, (start, end)) in requests(&server).await.iter().zip(ranges) {
-        let form = form(request);
-        assert_eq!((&*form["startdate"], &*form["enddate"]), (start, end));
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn failed_requests_keep_the_status_and_the_endpoint() {
-    let stuck = || answer(json!({ "measuregrps": [], "more": true, "offset": 25 }));
-    let status = |status: i32| json(json!({ "status": status, "error": "refused token-1" }));
-    let http_401 = ResponseTemplate::new(401);
-    let (failed, malformed) = ("withings_data_request_failed", "withings_malformed_response");
-    let table = [
-        (vec![http_401], ErrorKind::Unauthorized, failed, Some(("httpStatus", "401"))),
-        (vec![status(401)], ErrorKind::Unauthorized, failed, Some(("providerStatus", "401"))),
-        (vec![status(293)], ErrorKind::Retryable, failed, Some(("providerStatus", "293"))),
-        (vec![stuck(), stuck()], ErrorKind::Retryable, "withings_pagination_loop", None),
-        (vec![json(json!({ "status": 0 }))], ErrorKind::Retryable, malformed, None),
-    ];
-    for (answers, kind, code, status) in table {
-        let (server, withings) = start(answers).await;
-        let error = withings.fetch("token-1", &window(&withings, MEASURES, DAY.0, DAY.1)).await.unwrap_err();
-        assert_eq!((error.kind, error.code), (kind, code));
-        assert!(!format!("{error:?}").contains("token-1"));
-        let endpoint = format!("{}/v2/measure", server.uri());
-        let mut context = vec![("providerAction", "getmeas".to_owned()), ("providerEndpoint", endpoint)];
-        context.extend(status.map(|(name, status)| (name, status.to_owned())));
-        assert_eq!(error.context, context);
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn tokens_are_exchanged_and_refreshed() {
-    let granted = json!({
-        "userid": 363,
-        "access_token": "access",
-        "refresh_token": "refresh",
-        "expires_in": 10_800,
-        "scope": "user.info",
-    });
-    let refreshed = json!({ "access_token": "access-2", "expires_in": 60 });
-    let (server, withings) = start([answer(granted), answer(refreshed)]).await;
-    let now = at("2026-04-20T10:00:00Z");
-    let connection = withings.exchange_code("code", now).await.unwrap();
-    assert_eq!((&*connection.provider_user_id, &*connection.provider_instance_id), ("363", "withings-363"));
-    assert_eq!((&*connection.access_token, &*connection.refresh_token), ("access", "refresh"));
-    assert_eq!((connection.expires_at, &*connection.scope), (at("2026-04-20T13:00:00Z"), "user.info"));
-    let tokens = withings.refresh("refresh", now).await.unwrap();
-    assert_eq!((&*tokens.access_token, tokens.refresh_token), ("access-2", None));
-    assert_eq!(tokens.expires_at, at("2026-04-20T10:01:00Z"));
-
-    let requests = requests(&server).await;
-    let (exchange, refresh) = (form(&requests[0]), form(&requests[1]));
-    assert_eq!((&*exchange["action"], &*exchange["grant_type"]), ("requesttoken", "authorization_code"));
-    assert_eq!((&*exchange["code"], &*exchange["redirect_uri"]), ("code", "http://localhost:8080/callback"));
-    assert_eq!((&*refresh["grant_type"], &*refresh["refresh_token"]), ("refresh_token", "refresh"));
-    assert_eq!((&*refresh["client_id"], &*refresh["client_secret"]), ("client-id", "client-secret"));
+#[test]
+fn a_weighing_becomes_one_sample_per_metric() {
+    let group = json!([{"grpid": 123, "date": 1_775_001_600, "measures": [
+        {"type": 1, "value": 80_136, "unit": -3},
+        {"type": 77, "value": 40_068, "unit": -3},
+        {"type": 4, "value": 181, "unit": -2},
+        {"type": 175, "value": 32, "unit": -1, "position": 3},
+        {"type": 175, "value": 36, "unit": -1, "position": 2},
+        {"type": 8, "value": 0, "unit": 0},
+    ]}]);
     assert_eq!(
-        withings.authorization_url("a b"),
-        "https://provider.test/authorize?response_type=code&client_id=client-id\
-         &scope=user.info%2Cuser.metrics%2Cuser.activity\
-         &redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fcallback&state=a+b",
+        values(&normalize(MEASURES, "measuregrps", &group)),
+        named(&[
+            ("weight", 80.136),
+            ("height", 181.0),
+            ("segmental_muscle_mass/left_arm", 3.2),
+            ("segmental_muscle_mass/right_arm", 3.6),
+            ("body_water", 50.0),
+        ])
+    );
+}
+
+#[test]
+fn a_day_of_activity_becomes_daily_values_in_minutes() {
+    let days = json!([
+        {"date": "2026-04-01", "steps": 1234, "distance": 800.5, "soft": 5400, "intense": 90, "elevation": 0},
+        {"date": "2026-04-02", "steps": 10},
+    ]);
+    assert_eq!(
+        values(&normalize(ACTIVITY, "activities", &days)),
+        named(&[("steps", 1234.0), ("distance", 800.5), ("light_minutes", 90.0), ("vigorous_minutes", 1.5)])
+    );
+}
+
+#[test]
+fn a_night_across_midnight_belongs_to_the_day_it_ends_on() {
+    let hour = |at: &str| parse_instant(&format!("2026-{at}:00Z")).unwrap().timestamp();
+    let (light, deep) = (hour("03-31T21:00"), hour("04-01T00:00"));
+    let segments = json!([
+        {"startdate": deep, "enddate": hour("04-01T05:00"), "state": 2, "hr": {deep.to_string(): 56}},
+        {"startdate": light, "enddate": deep, "state": 1, "hr": {light.to_string(): 58}},
+        // It came with both days.
+        {"startdate": light, "enddate": deep, "state": 1},
+        // The next night, cut off by the end of what was fetched.
+        {"startdate": hour("04-01T22:00"), "enddate": hour("04-02T01:00"), "state": 1},
+    ]);
+    assert_eq!(
+        normalize(SLEEP, "series", &segments),
+        json!([
+            {"type": "sleep", "start": "2026-03-31T21:00:00Z", "end": "2026-04-01T05:00:00Z", "data": {"stages": [
+                {"stage": "light", "start": "2026-03-31T21:00:00Z", "end": "2026-04-01T00:00:00Z"},
+                {"stage": "deep", "start": "2026-04-01T00:00:00Z", "end": "2026-04-01T05:00:00Z"},
+            ]}},
+            {"type": "sample", "metric": "heart_rate", "context": "sleep", "at": "2026-04-01T00:00:00Z", "value": 56.0},
+        ])
+    );
+}
+
+#[test]
+fn a_summary_leaves_out_what_the_device_did_not_measure() {
+    let night = json!([{"id": 9, "startdate": 1_775_001_600, "enddate": 1_775_023_200, "data": {
+        "total_sleep_time": 18_000, "sleep_efficiency": 0.83, "sleep_score": 188, "waso": -1, "hr_min": 48,
+        "rr_average": 0,
+    }}]);
+    assert_eq!(
+        normalize(SLEEP_SUMMARY, "series", &night)[0]["data"],
+        json!({"summary": {"asleepSeconds": 18_000, "efficiencyPercent": 83.0, "minHeartRateBpm": 48}})
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unusable_token_response_is_named_without_quoting_it() {
-    let failed = "withings_token_request_failed";
-    let cut_off =
-        ResponseTemplate::new(200).set_body_string(r#"{"status": 0, "body": {"access_token": "leaked"#);
-    let with = |given: &str| answer(json!({ given: "leaked", "access_token": "leaked" }));
-    let table = [
-        (json(json!({ "status": 401 })), ErrorKind::InvalidRefreshToken, failed),
-        (json(json!({ "status": 293 })), ErrorKind::Retryable, failed),
-        (ResponseTemplate::new(401), ErrorKind::Retryable, failed),
-        (cut_off, ErrorKind::Retryable, failed),
-        (answer(json!({ "refresh_token": "leaked" })), ErrorKind::Retryable, "withings_missing_access_token"),
-        (with("userid"), ErrorKind::Retryable, "withings_missing_refresh_token"),
-        (with("refresh_token"), ErrorKind::Retryable, "withings_missing_userid"),
-    ];
-    for (answer, kind, code) in table {
-        let (_server, withings) = start([answer]).await;
-        let error = withings.exchange_code("code", at("2026-04-20T10:00:00Z")).await.err().unwrap();
-        assert_eq!((error.kind, error.code), (kind, code));
-        assert!(!format!("{error:?}").contains("leaked"));
-    }
+async fn asks_for_sleep_day_by_day_and_for_the_days_around() {
+    let server = server().await;
+    answer_in_order(&server, (0..3).map(|_| respond(json!({"status": 0, "body": {"series": []}})))).await;
+    let request = request_days("2026-04-01", "2026-04-01");
+    withings(&server.uri()).fetch(SLEEP, &request, "token").await.unwrap();
+    let sent: Vec<_> = requests(&server).await.iter().map(form).collect();
+    let starts: Vec<_> = sent.iter().map(|form| form["startdate"].as_str()).collect();
+    assert_eq!(starts, ["1774915200", "1775001600", "1775088000"]);
+    assert_eq!(sent[0]["enddate"], "1775001599");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_status_in_the_body_tells_a_limit_from_a_refused_token() {
+    let server = server().await;
+    let status = |status: i64| respond(json!({"status": status, "error": "about token"}));
+    answer_in_order(&server, [status(601), status(401)]).await;
+    let request = request_days("2026-04-01", "2026-04-01");
+    let error = withings(&server.uri()).fetch(MEASURES, &request, "token").await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unauthorized);
+    assert_eq!(error.message, "Withings v2/measure: HTTP 200, status 401: about [token]");
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_dead_refresh_token_is_told_from_other_errors_by_its_text() {
+    let server = server().await;
+    let failure = |status: i64, error: &str| respond(json!({"status": status, "body": {}, "error": error}));
+    let dead = failure(503, "Invalid Params: invalid refresh_token");
+    answer_in_order(&server, [dead, failure(503, "Invalid Params: client_id")]).await;
+    let withings = Withings::new(client(), "", settings(&server));
+    let Access::OAuth(oauth) = withings.access() else { panic!("Withings uses OAuth") };
+    let now = parse_instant("2026-04-01T00:00:00Z").unwrap();
+    assert_eq!(oauth.refresh("dead", now).await.err().unwrap().kind, ErrorKind::CredentialsRefused);
+    assert_eq!(oauth.refresh("fine", now).await.err().unwrap().kind, ErrorKind::Rejected);
+    assert_eq!(form(&requests(&server).await[0])["action"], "requesttoken");
+}
+
+#[tokio::test]
+async fn a_connection_belongs_to_the_user_of_the_answer() {
+    let server = server().await;
+    let body = json!({"userid": 4711, "access_token": "a", "refresh_token": "r", "expires_in": 10_800});
+    answer_in_order(&server, [respond(json!({"status": 0, "body": body}))]).await;
+    let withings = Withings::new(client(), "", settings(&server));
+    let Access::OAuth(oauth) = withings.access() else { panic!("Withings uses OAuth") };
+    let now = parse_instant("2026-04-01T00:00:00Z").unwrap();
+    let (account, granted) = oauth.exchange("code", now).await.unwrap();
+    assert_eq!(account, "4711");
+    assert_eq!(granted.scope.as_deref(), Some("user.info,user.metrics,user.activity"));
 }
