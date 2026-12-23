@@ -41,6 +41,8 @@ type Position = (String, Option<String>, NaiveDate);
 type Place = (i16, i16);
 
 struct Candidate {
+    /// `None` for what was measured.
+    stream_id: Option<i16>,
     place: Place,
     value: f64,
     range: Option<(f64, f64)>,
@@ -86,10 +88,12 @@ pub async fn by_day(pool: &PgPool, days: &Days, filter: Filter<'_>) -> Result<Ve
     )
     .fetch_all(pool);
     let given = sqlx::query!(
-        "SELECT series.metric, series.segment, daily.date, series.rank, streams.source_id, daily.value
+        "SELECT series.metric, series.segment, daily.date, series.rank, series.stream_id, streams.source_id,
+                daily.value
          FROM daily JOIN series ON series.id = daily.series_id JOIN streams ON streams.id = series.stream_id
          WHERE daily.date >= $1 AND daily.date <= $2 AND ($3::text[] IS NULL OR series.metric = ANY($3))
-           AND ($4::text IS NULL OR series.context = $4)",
+           AND ($4::text IS NULL OR series.context = $4)
+         ORDER BY series.id",
         days.first,
         days.last,
         filter.metrics as _,
@@ -116,17 +120,32 @@ pub async fn by_day(pool: &PgPool, days: &Days, filter: Filter<'_>) -> Result<Ve
     for row in given {
         let place = (row.rank, row.source_id);
         let position = (row.metric, row.segment, row.date);
-        let is_outdone = parts.get(&position).is_some_and(|measured| measured.wins_over(place))
-            || best.get(&position).is_some_and(|known| known.place < place);
-        if !is_outdone {
-            best.insert(position, Candidate { place, value: row.value, range: None });
+        if parts.get(&position).is_some_and(|measured| measured.wins_over(place)) {
+            continue;
+        }
+        let stream_id = Some(row.stream_id);
+        match best.get_mut(&position) {
+            Some(known) if known.place == place && known.stream_id == stream_id => {
+                // One stream has several values for a day when they are of different contexts.
+                let is_amount = Metric::find(&position.0).is_some_and(|m| m.aggregate == Aggregate::Sum);
+                known.value += if is_amount { row.value } else { 0.0 };
+            }
+            Some(known) if known.place <= place => {}
+            _ => {
+                best.insert(position, Candidate { stream_id, place, value: row.value, range: None });
+            }
         }
     }
     for (position, measured) in parts {
         let (Some(metric), Some(place)) = (Metric::find(&position.0), measured.place()) else { continue };
         let total = measured.total;
         let range = (metric.aggregate == Aggregate::Mean).then_some((total.min, total.max));
-        best.entry(position).or_insert(Candidate { place, value: total.total(metric.aggregate), range });
+        best.entry(position).or_insert(Candidate {
+            stream_id: None,
+            place,
+            value: total.total(metric.aggregate),
+            range,
+        });
     }
     let values = best.into_iter().filter_map(|((code, segment, date), candidate)| {
         Some(DayValue {

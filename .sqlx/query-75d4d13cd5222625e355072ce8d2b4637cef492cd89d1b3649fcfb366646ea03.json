@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT avg(value) AS \"average!\", min(value) AS \"min!\", max(value) AS \"max!\"\n           FROM series JOIN samples ON samples.series_id = series.id\n           WHERE metric = $1 AND at >= $2 AND at <= $3 GROUP BY rank ORDER BY rank LIMIT 1",
+  "query": "SELECT avg(value) AS \"average!\", min(value) AS \"min!\", max(value) AS \"max!\"\n           FROM series JOIN samples ON samples.series_id = series.id\n           WHERE metric = $1 AND context <> $4 AND at >= $2 AND at <= $3 GROUP BY rank ORDER BY rank LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -26,7 +26,8 @@
       "Left": [
         "Text",
         "Timestamptz",
-        "Timestamptz"
+        "Timestamptz",
+        "Text"
       ]
     },
     "nullable": [
@@ -35,5 +36,5 @@
       null
     ]
   },
-  "hash": "e41603e207cdd77748c0cb86c53ea4b0a0e64d759447018f7d638fc8adefae49"
+  "hash": "75d4d13cd5222625e355072ce8d2b4637cef492cd89d1b3649fcfb366646ea03"
 }

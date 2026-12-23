@@ -51,16 +51,35 @@ async fn an_invalid_record_keeps_what_is_stored_and_holds_up_no_other(pool: PgPo
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]
-async fn a_deletion_after_an_unreadable_version_stays_in_the_log(pool: PgPool) {
+async fn the_log_keeps_every_change_from_and_to_an_unreadable_version(pool: PgPool) {
     let server = start(pool).await;
     let batches = server.count("batches").await;
-    let unknown = json!({"type": "sample", "metric": "mood", "at": "2026-04-01T10:00:00Z", "value": 5});
-    send(&server, &json!([{"key": "a", "facts": [unknown]}])).await;
-    // Otherwise the record would come back once a later version knows the metric.
-    for _ in 0..2 {
-        send(&server, &json!([{"key": "a", "facts": []}])).await;
+    let mood = json!({"type": "sample", "metric": "mood", "at": "2026-04-01T10:00:00Z", "value": 5});
+    let unknown = json!([{"key": "a", "facts": [mood]}]);
+    let deleted = json!([{"key": "a", "facts": []}]);
+    // Once a later version knows the metric, the last of them has to win.
+    for (stored, records) in [(1, &unknown), (2, &deleted), (2, &deleted), (3, &unknown), (3, &unknown)] {
+        send(&server, records).await;
+        assert_eq!(server.count("batches").await, batches + stored);
     }
-    assert_eq!(server.count("batches").await, batches + 2);
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn the_same_push_is_stored_once_even_with_an_invalid_record(pool: PgPool) {
+    let server = start(pool).await;
+    let batches = server.count("batches").await;
+    let backwards = |key: &str| json!({"key": key, "facts": [steps("10:30", "10:00", 900)]});
+    let backup = [
+        json!([{"key": "a", "facts": [steps("10:00", "10:30", 900)]}, backwards("b")]),
+        json!([{"key": "c", "facts": [steps("12:00", "12:30", 50)]}, backwards("d")]),
+        json!([{"key": "e", "facts": [steps("14:00", "14:30", 70)]}]),
+    ];
+    for _ in 0..3 {
+        for records in &backup {
+            send(&server, records).await;
+        }
+        assert_eq!(server.count("batches").await, batches + 3);
+    }
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]

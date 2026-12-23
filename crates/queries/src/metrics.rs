@@ -54,8 +54,8 @@ pub async fn catalog(pool: &PgPool) -> Result<Vec<MetricInfo>, sqlx::Error> {
                UNION ALL SELECT min(date)::timestamp AT TIME ZONE 'UTC', max(date)::timestamp AT TIME ZONE 'UTC'
                          FROM daily WHERE series_id = series.id
            ) AS extent
-           GROUP BY series.metric, series.rank, streams.source_id, streams.code HAVING min(extent.first) IS NOT NULL
-           ORDER BY series.rank, streams.source_id, streams.code"#
+           GROUP BY series.metric, streams.source_id, streams.code HAVING min(extent.first) IS NOT NULL
+           ORDER BY min(series.rank), streams.source_id, streams.code"#
     )
     .fetch_all(pool);
     let (series, sources) = try_join!(series, sources::by_id(pool))?;

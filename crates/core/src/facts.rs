@@ -356,6 +356,8 @@ impl Reading {
 pub struct Normalized {
     pub updates: Vec<Update>,
     pub skipped: Vec<Skipped>,
+    /// The keys of records that could not be read. A later version may read them, so the log has to keep them.
+    pub unread: Vec<String>,
 }
 
 impl Normalized {
@@ -384,7 +386,7 @@ impl Normalized {
             }
         }
         let updates = updates.into_iter().map(|(day, facts)| Update { origin: Origin::Day(day), facts });
-        Ok(Self { updates: updates.collect(), skipped: reading.skipped })
+        Ok(Self { updates: updates.collect(), skipped: reading.skipped, unread: Vec::new() })
     }
 }
 

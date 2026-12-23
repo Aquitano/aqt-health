@@ -39,7 +39,6 @@ async fn store(pool: &PgPool, stream: &Stream<'_>, updates: Vec<Update>) -> (i64
         request: &Request::Push,
         received_at: now(),
         normalizer_version: 1,
-        skipped: 0,
         content: &content,
     };
     let batch_id = log::insert(&mut *tx, &batch).await.unwrap();

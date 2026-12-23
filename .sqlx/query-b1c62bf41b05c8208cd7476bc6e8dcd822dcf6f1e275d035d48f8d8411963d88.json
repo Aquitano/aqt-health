@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT series.metric, series.segment, daily.date, series.rank, streams.source_id, daily.value\n         FROM daily JOIN series ON series.id = daily.series_id JOIN streams ON streams.id = series.stream_id\n         WHERE daily.date >= $1 AND daily.date <= $2 AND ($3::text[] IS NULL OR series.metric = ANY($3))\n           AND ($4::text IS NULL OR series.context = $4)",
+  "query": "SELECT series.metric, series.segment, daily.date, series.rank, series.stream_id, streams.source_id,\n                daily.value\n         FROM daily JOIN series ON series.id = daily.series_id JOIN streams ON streams.id = series.stream_id\n         WHERE daily.date >= $1 AND daily.date <= $2 AND ($3::text[] IS NULL OR series.metric = ANY($3))\n           AND ($4::text IS NULL OR series.context = $4)\n         ORDER BY series.id",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "stream_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "stream_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "source_id",
         "type_info": "Int2",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "value",
         "type_info": "Float8",
         "origin": {
@@ -84,8 +95,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "67975173e44145aae912a6ce2a1cbd5e84ec50e9914ae0ec6adb455ffef1d978"
+  "hash": "b1c62bf41b05c8208cd7476bc6e8dcd822dcf6f1e275d035d48f8d8411963d88"
 }

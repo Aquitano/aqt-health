@@ -35,6 +35,9 @@ pub struct Applied {
     pub removed: usize,
     /// Days whose facts stay for now although the answer had none.
     pub held_back: usize,
+    /// Whether the log says less without this batch. It does when facts changed, when something could not be read
+    /// that no earlier batch has, and when this batch replaces what an earlier one has and could not be read.
+    pub is_needed: bool,
     /// Samples and intervals that were added or removed. Pass them to [`crate::refresh_buckets`] in the same
     /// transaction.
     pub touched: Vec<Touched>,
@@ -54,11 +57,14 @@ pub struct Touched {
 pub async fn apply(
     db: &mut PgConnection,
     batch: Provenance<'_>,
-    Normalized { updates, skipped }: Normalized,
+    Normalized { updates, skipped, unread }: Normalized,
 ) -> Result<Applied, sqlx::Error> {
     let mut applied = Applied::default();
-    let unread: HashSet<String> = skipped.into_iter().filter_map(|item| item.key).collect();
     let updates = claim_origins(db, batch, updates, &mut applied).await?;
+    if !skipped.is_empty() {
+        applied.is_needed |= !claim_unread(db, batch, &unread).await?;
+    }
+    let skipped: HashSet<String> = skipped.into_iter().filter_map(|item| item.key).collect();
     let origins: Vec<i32> = updates.iter().map(|(origin, _)| *origin).collect();
 
     let mut quantities = Quantities::default();
@@ -123,7 +129,8 @@ pub async fn apply(
     write_daily(db, batch.batch_id, &changes).await?;
     applied.count(&changes);
 
-    write_documents(db, batch, &origins, documents, &unread, &mut applied).await?;
+    write_documents(db, batch, &origins, documents, &skipped, &mut applied).await?;
+    applied.is_needed |= applied.added + applied.removed > 0;
     applied.touched = touched.finish(&series::known(db, batch.stream_id).await?);
     Ok(applied)
 }
@@ -146,7 +153,7 @@ async fn claim_origins(
                SELECT * FROM UNNEST($2::text[], $3::boolean[], $7::boolean[]) WITH ORDINALITY
                    AS new(key, is_empty, is_day, position)
            ), judged AS (
-               SELECT new.key, new.position, origins.id,
+               SELECT new.key, new.position, origins.id, origins.unread,
                       origins.batch_id > $4 OR ($6 AND new.is_day AND origins.batch_id <> $4) AS is_outdated,
                       new.is_empty AND NOT origins.emptied AND (
                           EXISTS (SELECT 1 FROM samples WHERE origin_id = origins.id)
@@ -161,10 +168,12 @@ async fn claim_origins(
                ON CONFLICT (stream_id, key) DO UPDATE SET
                    batch_id = CASE WHEN EXCLUDED.emptied THEN origin.batch_id ELSE EXCLUDED.batch_id END,
                    emptied = EXCLUDED.emptied,
+                   unread = FALSE,
                    checked_at = GREATEST(origin.checked_at, EXCLUDED.checked_at)
                RETURNING id, key, emptied
            )
-           SELECT judged.position AS "position!", saved.id AS "id?", saved.emptied AS "is_held_back?"
+           SELECT judged.position AS "position!", judged.unread AS "was_unread?", saved.id AS "id?",
+                  saved.emptied AS "is_held_back?"
            FROM judged LEFT JOIN saved ON saved.key = judged.key ORDER BY judged.position"#,
         batch.stream_id,
         &keys,
@@ -178,6 +187,7 @@ async fn claim_origins(
     .await?;
     let mut claimed = Vec::with_capacity(updates.len());
     for (row, update) in std::iter::zip(rows, updates) {
+        applied.is_needed |= row.id.is_some() && row.was_unread == Some(true);
         match (row.id, row.is_held_back) {
             (Some(_), Some(true)) => applied.held_back += 1,
             (Some(id), _) => claimed.push((id, update.facts)),
@@ -185,6 +195,37 @@ async fn claim_origins(
         }
     }
     Ok(claimed)
+}
+
+/// Points records that could not be read to this batch. Their facts stay. Returns whether they already point to an
+/// earlier batch with the same content.
+async fn claim_unread(
+    db: &mut PgConnection,
+    batch: Provenance<'_>,
+    keys: &[String],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"WITH same AS (
+               SELECT earlier.id FROM batches JOIN batches AS earlier USING (stream_id, content_hash)
+               WHERE batches.id = $2 AND earlier.id < $2
+           ), known AS (
+               SELECT count(*) AS count FROM origins
+               WHERE stream_id = $1 AND key = ANY($3) AND unread AND batch_id IN (SELECT id FROM same)
+           ), claimed AS (
+               INSERT INTO origins AS origin (stream_id, key, batch_id, checked_at, unread)
+               SELECT $1, key, $2, $4, TRUE FROM UNNEST($3::text[]) AS key
+               ON CONFLICT (stream_id, key) DO UPDATE SET
+                   batch_id = EXCLUDED.batch_id, checked_at = EXCLUDED.checked_at, unread = TRUE
+               WHERE origin.batch_id <= EXCLUDED.batch_id
+           )
+           SELECT count = cardinality($3) AND EXISTS (SELECT 1 FROM same) AS "is_known!" FROM known"#,
+        batch.stream_id,
+        batch.batch_id,
+        keys,
+        batch.received_at
+    )
+    .fetch_one(db)
+    .await
 }
 
 /// The distinct quantities of a batch. Rows hold an index until the series are known.
@@ -482,7 +523,7 @@ async fn write_documents(
     batch: Provenance<'_>,
     origins: &[i32],
     mut wanted: HashMap<(String, String), DocumentRow>,
-    unread: &HashSet<String>,
+    skipped: &HashSet<String>,
     applied: &mut Applied,
 ) -> Result<(), sqlx::Error> {
     let (kinds, keys): (Vec<String>, Vec<String>) = wanted.keys().cloned().unzip();
@@ -508,7 +549,7 @@ async fn write_documents(
                 wanted.remove(&identity);
             }
             Some(_) => {}
-            None if unread.contains(&stored.key) => {}
+            None if skipped.contains(&stored.key) => {}
             None => gone.push(id),
         }
     }
@@ -600,20 +641,24 @@ impl Touched {
     }
 }
 
-/// Whether every day of a range was checked at or after a time.
+/// Whether every day of a range was checked at or after a time, and had passed by then or is still `today`.
 pub async fn were_checked_since(
     db: impl PgExecutor<'_>,
     stream_id: i16,
     (first, last): (NaiveDate, NaiveDate),
     since: Timestamp,
+    today: NaiveDate,
 ) -> Result<bool, sqlx::Error> {
     let days: Vec<String> =
         first.iter_days().take_while(|day| *day <= last).map(|day| Origin::Day(day).key()).collect();
     let checked = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "count!" FROM origins WHERE stream_id = $1 AND key = ANY($2) AND checked_at >= $3"#,
+        r#"SELECT count(*) AS "count!" FROM origins
+           WHERE stream_id = $1 AND key = ANY($2) AND checked_at >= $3
+             AND (key = $4 OR checked_at >= (key::date + 1)::timestamp AT TIME ZONE 'UTC')"#,
         stream_id,
         &days,
-        since
+        since,
+        Origin::Day(today).key()
     )
     .fetch_one(db)
     .await?;

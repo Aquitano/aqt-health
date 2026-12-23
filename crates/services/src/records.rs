@@ -1,6 +1,6 @@
 //! Records that clients push, such as an importer for Health Connect.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use aqt_core::facts::{Fact, FactJson, Normalized, Origin, Request, Skipped, Update};
 use aqt_core::provider::is_provider_code;
@@ -62,10 +62,12 @@ impl Push {
     /// Reads each record on its own, so one that is invalid does not hold up the others.
     pub fn normalize(&self) -> Normalized {
         let mut normalized = Normalized::default();
+        let mut unread = BTreeSet::new();
         let mut positions = HashMap::with_capacity(self.records.len());
         for json in &self.records {
             match read_record(json.get()) {
                 Ok(Record { key, facts }) => {
+                    unread.remove(&key);
                     let update = Update { facts: name_documents(&key, facts), origin: Origin::Record(key) };
                     // Of two records with one key the later counts.
                     let position = *positions.entry(update.origin.key()).or_insert(normalized.updates.len());
@@ -74,9 +76,13 @@ impl Push {
                         None => normalized.updates.push(update),
                     }
                 }
-                Err(rejected) => normalized.skipped.push(rejected),
+                Err(rejected) => {
+                    unread.extend(rejected.key.clone().filter(|key| is_valid_key(key)));
+                    normalized.skipped.push(rejected);
+                }
             }
         }
+        normalized.unread = unread.into_iter().collect();
         normalized
     }
 }
@@ -89,11 +95,15 @@ fn read_record(json: &str) -> Result<Record, Skipped> {
     let key = || serde_json::from_str::<Key>(json).ok().map(|record| record.key);
     let record: Record =
         serde_json::from_str(json).map_err(|error| Skipped { key: key(), reason: error.to_string() })?;
-    if record.key.is_empty() || record.key.len() > MAX_KEY_LEN || record.key.contains('\0') {
+    if !is_valid_key(&record.key) {
         let reason = format!("a key has 1 to {MAX_KEY_LEN} bytes and no null character");
         return Err(Skipped { key: Some(record.key), reason });
     }
     Ok(record)
+}
+
+fn is_valid_key(key: &str) -> bool {
+    (1..=MAX_KEY_LEN).contains(&key.len()) && !key.contains('\0')
 }
 
 /// Names each document after its record, and further ones of the same kind by number.

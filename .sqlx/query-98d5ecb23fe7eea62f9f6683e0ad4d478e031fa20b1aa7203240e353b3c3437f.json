@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH same AS (\n               SELECT earlier.id FROM batches JOIN batches AS earlier USING (stream_id, content_hash)\n               WHERE batches.id = $2 AND earlier.id < $2\n           ), known AS (\n               SELECT count(*) AS count FROM origins\n               WHERE stream_id = $1 AND key = ANY($3) AND unread AND batch_id IN (SELECT id FROM same)\n           ), claimed AS (\n               INSERT INTO origins AS origin (stream_id, key, batch_id, checked_at, unread)\n               SELECT $1, key, $2, $4, TRUE FROM UNNEST($3::text[]) AS key\n               ON CONFLICT (stream_id, key) DO UPDATE SET\n                   batch_id = EXCLUDED.batch_id, checked_at = EXCLUDED.checked_at, unread = TRUE\n               WHERE origin.batch_id <= EXCLUDED.batch_id\n           )\n           SELECT count = cardinality($3) AND EXISTS (SELECT 1 FROM same) AS \"is_known!\" FROM known",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "98d5ecb23fe7eea62f9f6683e0ad4d478e031fa20b1aa7203240e353b3c3437f"
+}

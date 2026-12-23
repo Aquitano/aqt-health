@@ -348,7 +348,8 @@ impl Engine {
             let by_days = matches!(request, Request::Days(..));
             let is_done = match request {
                 Request::Days(first, last) if sync.is_interrupted => {
-                    facts::were_checked_since(&self.pool, plan.stored.id, (*first, *last), sync.created_at)
+                    let (since, today) = (sync.created_at, self.clock.now().date_naive());
+                    facts::were_checked_since(&self.pool, plan.stored.id, (*first, *last), since, today)
                         .await?
                 }
                 _ => false,

@@ -25,9 +25,7 @@ pub struct Incoming<'a> {
 /// Stores a new batch in one transaction. One that says nothing new is not kept, because the log has it already.
 pub async fn store(pool: &PgPool, incoming: Incoming<'_>) -> Result<Applied, sqlx::Error> {
     let Incoming { stream_id, source, request, received_at, content, normalized, synced_until } = incoming;
-    let skipped = normalized.skipped.len();
-    let version = NORMALIZER_VERSION;
-    let batch = NewBatch { stream_id, request, received_at, normalizer_version: version, skipped, content };
+    let batch = NewBatch { stream_id, request, received_at, normalizer_version: NORMALIZER_VERSION, content };
     let mut applied = Applied::default();
     let mut tx = begin_write(pool).await?;
     if !log::confirm(&mut *tx, &batch).await? {
@@ -36,8 +34,7 @@ pub async fn store(pool: &PgPool, incoming: Incoming<'_>) -> Result<Applied, sql
         let provenance = Provenance { stream_id, batch_id, received_at, source, is_repeated: false };
         applied = facts::apply(&mut addition, provenance, normalized).await?;
         let has_records = matches!(request, Request::Push | Request::Since(_));
-        let is_unchanged = applied.added + applied.removed == 0;
-        if has_records && is_unchanged && !log::is_needed(&mut *addition, batch_id, &batch).await? {
+        if has_records && !applied.is_needed {
             addition.rollback().await?;
         } else {
             refresh_buckets(&mut addition, &applied.touched).await?;
@@ -63,10 +60,8 @@ pub async fn read_again(
     let normalized = tokio::task::spawn_blocking(move || normalize(&providers, &read_origin, batch)).await;
     let normalized = normalized.unwrap_or_else(|panic| Err(panic.to_string()));
     let mut tx = begin_write(pool).await?;
-    let mut skipped = None;
     let applied = match normalized {
         Ok(normalized) => {
-            skipped = Some(normalized.skipped.len());
             let source = (&*origin.provider, &*origin.account);
             let provenance = Provenance { stream_id, batch_id: id, received_at, source, is_repeated: true };
             let applied = facts::apply(&mut tx, provenance, normalized).await?;
@@ -75,7 +70,7 @@ pub async fn read_again(
         }
         Err(problem) => Err(problem),
     };
-    log::mark_normalized(&mut *tx, id, NORMALIZER_VERSION, skipped).await?;
+    log::mark_normalized(&mut *tx, id, NORMALIZER_VERSION).await?;
     tx.commit().await?;
     Ok(applied)
 }

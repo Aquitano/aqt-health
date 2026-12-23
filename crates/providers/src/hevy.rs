@@ -97,7 +97,10 @@ impl Provider for Hevy {
                         normalized.updates.push(Update { origin: Origin::Record(id.to_owned()), facts });
                     }
                     // What is stored of the workout stays.
-                    (id, Err(reason)) => normalized.skipped.push(Skipped::new(id, reason.to_string())),
+                    (id, Err(reason)) => {
+                        normalized.unread.extend(id.map(str::to_owned));
+                        normalized.skipped.push(Skipped::new(id, reason.to_string()));
+                    }
                     (None, Ok(_)) => normalized.skipped.push(Skipped::new(None, "an event names no workout")),
                 }
             }
@@ -254,6 +257,7 @@ mod tests {
         let normalized = normalize(&json!([workout("a", &json!("heavy")), workout("b", &json!(60))]));
         assert_eq!(normalized.updates.len(), 1);
         assert_eq!(normalized.skipped, [Skipped::new(Some("a"), "weight_kg cannot be read")]);
+        assert_eq!(normalized.unread, ["a"]);
     }
 
     #[tokio::test(start_paused = true)]

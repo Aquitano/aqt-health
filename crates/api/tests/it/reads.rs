@@ -163,6 +163,8 @@ async fn a_logged_workout_takes_over_what_a_watch_measured(pool: PgPool) {
         ],
     )
     .await;
+    let in_bed = json!({"type": "sample", "metric": "heart_rate", "context": "sleep", "at": "2026-04-20T17:10:00Z", "value": 56});
+    push(&server, "withings", "bed", &[in_bed]).await;
     let list = server.get("/workouts").await;
     let workouts = list["items"].as_array().unwrap();
     assert_eq!(workouts.len(), 1);

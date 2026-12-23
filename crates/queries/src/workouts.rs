@@ -2,7 +2,7 @@
 //! watch adds what it measured.
 
 use aqt_core::documents::{WORKOUT, Workout};
-use aqt_core::metrics::{HEART_RATE, workout_rank};
+use aqt_core::metrics::{ASLEEP, HEART_RATE, workout_rank};
 use aqt_core::number::round_to_scalar_precision;
 use aqt_core::resolve::group_events;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -162,10 +162,12 @@ async fn heart_rate(pool: &PgPool, workout: &WorkoutReport) -> Result<Option<Hea
     let measured = sqlx::query!(
         r#"SELECT avg(value) AS "average!", min(value) AS "min!", max(value) AS "max!"
            FROM series JOIN samples ON samples.series_id = series.id
-           WHERE metric = $1 AND at >= $2 AND at <= $3 GROUP BY rank ORDER BY rank LIMIT 1"#,
+           WHERE metric = $1 AND context <> $4 AND at >= $2 AND at <= $3 GROUP BY rank ORDER BY rank LIMIT 1"#,
         HEART_RATE,
         workout.start,
-        workout.end
+        workout.end,
+        // The sensor in the bed is the best source of its nights, and may still be on when a workout starts.
+        ASLEEP
     )
     .fetch_optional(pool)
     .await?;

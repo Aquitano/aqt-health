@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO batches (stream_id, request, received_at, content_hash, normalizer_version, skipped, raw)\n         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+  "query": "INSERT INTO batches (stream_id, request, received_at, content_hash, normalizer_version, raw)\n         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -22,7 +22,6 @@
         "Timestamptz",
         "Bytea",
         "Int4",
-        "Int4",
         "Bytea"
       ]
     },
@@ -30,5 +29,5 @@
       false
     ]
   },
-  "hash": "eca8a8a92badef6d4dc9c80bbaee7bd4ae3115ff474ecb09e3e477a82bee7b36"
+  "hash": "55c32cf67263cc28f207bb0437087c92ddcbcbf0f4bbd6aafec318a03156053e"
 }

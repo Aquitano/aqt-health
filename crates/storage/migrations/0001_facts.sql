@@ -39,11 +39,9 @@ CREATE TABLE batches (
     received_at        timestamptz NOT NULL,
     content_hash       bytea       NOT NULL,
     normalizer_version integer     NOT NULL,
-    skipped            integer     NOT NULL, -- items that could not be read
     raw                bytea       NOT NULL -- zstd
 );
 CREATE INDEX batches_stream_idx ON batches (stream_id, id);
-CREATE INDEX batches_skipped_idx ON batches (stream_id) WHERE skipped > 0;
 ALTER TABLE batches ALTER COLUMN raw SET STORAGE EXTERNAL;
 
 -- What facts are replaced by: a UTC day of a stream, or a single record.
@@ -54,6 +52,7 @@ CREATE TABLE origins (
     batch_id   bigint      NOT NULL REFERENCES batches, -- the newest one that has it
     checked_at timestamptz NOT NULL,
     emptied    boolean     NOT NULL DEFAULT FALSE,      -- the last answer had nothing, and waits for a second one
+    unread     boolean     NOT NULL DEFAULT FALSE,      -- the newest batch has it, and it could not be read
     UNIQUE (stream_id, key)
 );
 CREATE INDEX origins_batch_idx ON origins (batch_id);

@@ -240,8 +240,8 @@ impl Metric {
     /// The place of a provider for this metric. Lower wins.
     pub fn rank(&self, context: Option<&str>, provider: &str) -> i16 {
         // A sensor under the mattress follows the whole night, a watch is sometimes off the wrist. It has to win
-        // over what the watch says of the same moment in any context, so those start one place lower.
-        if context == Some(ASLEEP) {
+        // over what the watch says of the same moment in another context, so those start one place lower.
+        if context == Some(ASLEEP) || self.providers == WITHINGS_FIRST {
             rank_in(WITHINGS_FIRST, provider)
         } else {
             rank_in(self.providers, provider) + 1
@@ -282,7 +282,7 @@ mod tests {
                 .map(|provider| Metric::named(code).rank(context, provider))
         };
         assert_eq!(ranks(STEPS, None), [1, 2, 3, 4]);
-        assert_eq!(ranks(WEIGHT, None), [2, 3, 1, 4]);
+        assert_eq!(ranks(WEIGHT, None), [1, 2, 0, 3]);
         assert_eq!(ranks(HEART_RATE, Some("active")), [1, 2, 3, 4]);
         assert_eq!(ranks(HEART_RATE, Some(ASLEEP)), [1, 2, 0, 3]);
     }

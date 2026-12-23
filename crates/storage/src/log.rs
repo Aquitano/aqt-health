@@ -29,8 +29,6 @@ pub struct NewBatch<'a> {
     pub request: &'a Request,
     pub received_at: Timestamp,
     pub normalizer_version: i32,
-    /// How many items could not be read.
-    pub skipped: usize,
     pub content: &'a Content,
 }
 
@@ -76,14 +74,13 @@ pub async fn confirm(db: impl PgExecutor<'_>, batch: &NewBatch<'_>) -> Result<bo
 
 pub async fn insert(db: impl PgExecutor<'_>, batch: &NewBatch<'_>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar!(
-        "INSERT INTO batches (stream_id, request, received_at, content_hash, normalizer_version, skipped, raw)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO batches (stream_id, request, received_at, content_hash, normalizer_version, raw)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         batch.stream_id,
         Json(batch.request) as _,
         batch.received_at,
         &batch.content.hash[..],
         batch.normalizer_version,
-        i32::try_from(batch.skipped).unwrap_or(i32::MAX),
         batch.content.raw
     )
     .fetch_one(db)
@@ -116,38 +113,10 @@ pub async fn next_outdated(
     .transpose()
 }
 
-/// Notes that a batch was read again. `skipped` is `None` when that failed.
-pub async fn mark_normalized(
-    db: impl PgExecutor<'_>,
-    id: i64,
-    version: i32,
-    skipped: Option<usize>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query!(
-        "UPDATE batches SET normalizer_version = $2, skipped = COALESCE($3, skipped) WHERE id = $1",
-        id,
-        version,
-        skipped.map(|count| i32::try_from(count).unwrap_or(i32::MAX))
-    )
-    .execute(db)
-    .await?;
+/// Notes that a batch was read again.
+pub async fn mark_normalized(db: impl PgExecutor<'_>, id: i64, version: i32) -> Result<(), sqlx::Error> {
+    sqlx::query!("UPDATE batches SET normalizer_version = $2 WHERE id = $1", id, version).execute(db).await?;
     Ok(())
-}
-
-/// Whether the log needs a batch that changed no fact. It does when something unreadable came after the last batch
-/// with the same content, or is in this one. A later normalizer may read that, and must not let it win then.
-pub async fn is_needed(db: impl PgExecutor<'_>, id: i64, batch: &NewBatch<'_>) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM batches WHERE stream_id = $1 AND skipped > 0 AND id > COALESCE(
-                   (SELECT max(id) FROM batches WHERE stream_id = $1 AND content_hash = $2 AND id < $3), 0)
-           ) AS "exists!""#,
-        batch.stream_id,
-        &batch.content.hash[..],
-        id
-    )
-    .fetch_one(db)
-    .await
 }
 
 /// What a batch holds, as it came.
