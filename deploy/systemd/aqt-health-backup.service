@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the aqt-health database
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@SOURCE_DIR@/backup.sh @DEPLOY_DIR@

@@ -19,7 +19,6 @@ data/
 # Local overrides
 compose.override.y*ml
 docker-compose.override.y*ml
-!docker-compose.override.example.yml
 
 cli/node_modules/
 cli/dist/

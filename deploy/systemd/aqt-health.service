@@ -15,7 +15,7 @@ ExecStartPre=-/usr/bin/docker rm --force @CONTAINER@
 ExecStart=/usr/bin/docker compose -f docker-compose.deploy.yml run --rm --service-ports --name @CONTAINER@ app
 # Retries for longer than TimeoutStartSec, so that timeout alone bounds a start:
 # the image pull, the PostgreSQL health wait and migrations.
-ExecStartPost=/usr/bin/curl --retry 300 --retry-delay 1 --retry-all-errors -fsS -o /dev/null http://127.0.0.1:@APP_PORT@/api/v2/admin/health
+ExecStartPost=/usr/bin/curl --retry 300 --retry-delay 1 --retry-all-errors -fsS -o /dev/null http://127.0.0.1:@APP_PORT@/health
 # After an idle exit the main process and its container are already gone.
 ExecStop=-/bin/sh -c '[ -z "$$MAINPID" ] || exec /usr/bin/docker stop @CONTAINER@'
 ExecStopPost=-/usr/bin/docker rm --force @CONTAINER@
