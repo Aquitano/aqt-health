@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use aqt_core::documents::{Content, Document};
-use aqt_core::facts::{Fact, Normalized, Origin, Quantity, Reading, Request, Update};
+use aqt_core::facts::{Fact, Normalized, Origin, Quantity, Reading, Request, Skipped, Update};
 use aqt_core::metrics::{ASLEEP, DISTANCE, HEART_RATE, METRICS, Metric, RESTING_HEART_RATE, STEPS, WEIGHT};
 use aqt_core::resolve::{
     self, Bucket, Buckets, bucket_intervals, bucket_samples, intervals_that_count, place, samples_that_count,
@@ -181,6 +181,41 @@ async fn an_older_batch_that_is_read_again_does_not_undo_a_newer_one(pool: PgPoo
     assert_eq!(read_again(newer, day(53.0)).await, (1, 1));
     let values: Vec<f64> = sqlx::query_scalar("SELECT value FROM daily").fetch_all(&pool).await.unwrap();
     assert_eq!(values, [53.0]);
+}
+
+#[sqlx::test]
+async fn a_record_is_still_corrected_from_the_batch_it_was_read_from(pool: PgPool) {
+    let stream = stream(&pool, "phone").await;
+    let weight = |kilograms| {
+        let updates = vec![record("a", vec![Fact::sample(Quantity::of(WEIGHT), now(), kilograms).unwrap()])];
+        Normalized { updates, ..Normalized::default() }
+    };
+    let unreadable = || {
+        let skipped = vec![Skipped::new(Some("a"), "it has no time")];
+        Normalized { skipped, unread: vec!["a".to_owned()], ..Normalized::default() }
+    };
+    let read = async |batch_id, is_repeated, normalized| {
+        let mut tx = begin_write(&pool).await.unwrap();
+        let applied = apply(&mut tx, provenance(&stream, batch_id, is_repeated), normalized).await.unwrap();
+        tx.commit().await.unwrap();
+        (applied.added, applied.removed)
+    };
+    let origin = async || {
+        sqlx::query_as::<_, (i64, Option<i64>)>("SELECT batch_id, unread_batch_id FROM origins")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let (first, _) = store(&pool, &stream, weight(80.0).updates).await;
+    let (second, _) = store(&pool, &stream, Vec::new()).await;
+    assert_eq!(read(second, false, unreadable()).await, (0, 0));
+    assert_eq!(origin().await, (first, Some(second)));
+
+    assert_eq!(read(first, true, weight(81.0)).await, (1, 1));
+    assert_eq!(origin().await, (first, Some(second)));
+    assert_eq!(read(second, true, weight(82.0)).await, (1, 1));
+    assert_eq!(read(first, true, unreadable()).await, (0, 0));
+    assert_eq!(origin().await, (second, None));
 }
 
 #[sqlx::test]

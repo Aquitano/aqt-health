@@ -176,6 +176,24 @@ async fn a_logged_workout_takes_over_what_a_watch_measured(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
+async fn a_workout_has_the_heart_rate_of_one_source(pool: PgPool) {
+    let server = start(pool).await;
+    for (source, bpm) in [("chest_strap", 150.0), ("ring", 90.0)] {
+        push(&server, source, "p", &[sample("heart_rate", "2026-04-20T17:30:00Z", bpm)]).await;
+    }
+    push(
+        &server,
+        "ring",
+        "w",
+        &[workout("2026-04-20T17:00:00Z", "2026-04-20T18:00:00Z", &json!({"title": "Run"}))],
+    )
+    .await;
+    let list = server.get("/workouts").await;
+    let detail = server.get(&format!("/workouts/{}", list["items"][0]["id"].as_str().unwrap())).await;
+    assert_eq!(detail["heartRate"], json!({"average": 150.0, "min": 150.0, "max": 150.0}));
+}
+
+#[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
 async fn an_exercise_has_its_best_sets_without_warm_ups(pool: PgPool) {
     let server = start(pool).await;
     let bench = |sets: Value| json!({"title": "Push", "exercises": [{"title": "Bench press", "templateId": "B1", "sets": sets}]});

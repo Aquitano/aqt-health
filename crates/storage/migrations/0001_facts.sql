@@ -46,16 +46,17 @@ ALTER TABLE batches ALTER COLUMN raw SET STORAGE EXTERNAL;
 
 -- What facts are replaced by: a UTC day of a stream, or a single record.
 CREATE TABLE origins (
-    id         integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    stream_id  smallint    NOT NULL REFERENCES streams,
-    key        text        NOT NULL,
-    batch_id   bigint      NOT NULL REFERENCES batches, -- the newest one that has it
-    checked_at timestamptz NOT NULL,
-    emptied    boolean     NOT NULL DEFAULT FALSE,      -- the last answer had nothing, and waits for a second one
-    unread     boolean     NOT NULL DEFAULT FALSE,      -- the newest batch has it, and it could not be read
+    id              integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    stream_id       smallint    NOT NULL REFERENCES streams,
+    key             text        NOT NULL,
+    batch_id        bigint      NOT NULL REFERENCES batches, -- the newest one that could be read, if any
+    unread_batch_id bigint      REFERENCES batches,          -- the newest one, if that could not be read
+    checked_at      timestamptz NOT NULL,
+    emptied         boolean     NOT NULL DEFAULT FALSE,      -- the last answer had nothing, and waits for a second one
     UNIQUE (stream_id, key)
 );
 CREATE INDEX origins_batch_idx ON origins (batch_id);
+CREATE INDEX origins_unread_batch_idx ON origins (unread_batch_id) WHERE unread_batch_id IS NOT NULL;
 
 -- One metric of a stream. The rank is a copy of the catalog's.
 CREATE TABLE series (

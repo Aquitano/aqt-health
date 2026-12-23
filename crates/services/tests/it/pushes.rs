@@ -51,6 +51,20 @@ async fn an_invalid_record_keeps_what_is_stored_and_holds_up_no_other(pool: PgPo
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]
+async fn a_deletion_counts_after_an_invalid_version_in_the_same_push(pool: PgPool) {
+    let server = start(pool).await;
+    let workout = |end: &str| {
+        let end = format!("2026-04-01T{end}:00Z");
+        json!({"key": "w", "facts": [{"type": "workout", "start": "2026-04-01T17:00:00Z", "end": end, "data": {"title": "Run"}}]})
+    };
+    let deleted = json!({"key": "w", "facts": []});
+    send(&server, &json!([workout("18:00")])).await;
+    assert_eq!(send(&server, &json!([deleted, workout("16:00")])).await.removed, 0);
+    assert_eq!(send(&server, &json!([workout("16:00"), deleted])).await.removed, 1);
+    assert_eq!(server.count("documents").await, 0);
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
 async fn the_log_keeps_every_change_from_and_to_an_unreadable_version(pool: PgPool) {
     let server = start(pool).await;
     let batches = server.count("batches").await;

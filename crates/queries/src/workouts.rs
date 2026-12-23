@@ -161,8 +161,9 @@ pub async fn find(pool: &PgPool, id: Uuid, notes: Notes) -> Result<Option<Workou
 async fn heart_rate(pool: &PgPool, workout: &WorkoutReport) -> Result<Option<HeartRate>, sqlx::Error> {
     let measured = sqlx::query!(
         r#"SELECT avg(value) AS "average!", min(value) AS "min!", max(value) AS "max!"
-           FROM series JOIN samples ON samples.series_id = series.id
-           WHERE metric = $1 AND context <> $4 AND at >= $2 AND at <= $3 GROUP BY rank ORDER BY rank LIMIT 1"#,
+           FROM series JOIN samples ON samples.series_id = series.id JOIN streams ON streams.id = stream_id
+           WHERE metric = $1 AND context <> $4 AND at >= $2 AND at <= $3
+           GROUP BY source_id ORDER BY min(rank), source_id LIMIT 1"#,
         HEART_RATE,
         workout.start,
         workout.end,

@@ -60,11 +60,18 @@ pub async fn apply(
     Normalized { updates, skipped, unread }: Normalized,
 ) -> Result<Applied, sqlx::Error> {
     let mut applied = Applied::default();
+    let mut kept: HashSet<String> = skipped.iter().filter_map(|item| item.key.clone()).collect();
+    for update in &updates {
+        // A record that also comes in a version that can be read is replaced by it.
+        if let Origin::Record(key) = &update.origin {
+            kept.remove(key);
+        }
+    }
+    kept.extend(unread.iter().cloned());
     let updates = claim_origins(db, batch, updates, &mut applied).await?;
     if !skipped.is_empty() {
         applied.is_needed |= !claim_unread(db, batch, &unread).await?;
     }
-    let skipped: HashSet<String> = skipped.into_iter().filter_map(|item| item.key).collect();
     let origins: Vec<i32> = updates.iter().map(|(origin, _)| *origin).collect();
 
     let mut quantities = Quantities::default();
@@ -129,7 +136,7 @@ pub async fn apply(
     write_daily(db, batch.batch_id, &changes).await?;
     applied.count(&changes);
 
-    write_documents(db, batch, &origins, documents, &skipped, &mut applied).await?;
+    write_documents(db, batch, &origins, documents, &kept, &mut applied).await?;
     applied.is_needed |= applied.added + applied.removed > 0;
     applied.touched = touched.finish(&series::known(db, batch.stream_id).await?);
     Ok(applied)
@@ -153,7 +160,7 @@ async fn claim_origins(
                SELECT * FROM UNNEST($2::text[], $3::boolean[], $7::boolean[]) WITH ORDINALITY
                    AS new(key, is_empty, is_day, position)
            ), judged AS (
-               SELECT new.key, new.position, origins.id, origins.unread,
+               SELECT new.key, new.position, origins.id, origins.unread_batch_id,
                       origins.batch_id > $4 OR ($6 AND new.is_day AND origins.batch_id <> $4) AS is_outdated,
                       new.is_empty AND NOT origins.emptied AND (
                           EXISTS (SELECT 1 FROM samples WHERE origin_id = origins.id)
@@ -168,12 +175,12 @@ async fn claim_origins(
                ON CONFLICT (stream_id, key) DO UPDATE SET
                    batch_id = CASE WHEN EXCLUDED.emptied THEN origin.batch_id ELSE EXCLUDED.batch_id END,
                    emptied = EXCLUDED.emptied,
-                   unread = FALSE,
+                   unread_batch_id = CASE WHEN origin.unread_batch_id > $4 THEN origin.unread_batch_id END,
                    checked_at = GREATEST(origin.checked_at, EXCLUDED.checked_at)
                RETURNING id, key, emptied
            )
-           SELECT judged.position AS "position!", judged.unread AS "was_unread?", saved.id AS "id?",
-                  saved.emptied AS "is_held_back?"
+           SELECT judged.position AS "position!", judged.unread_batch_id IS NOT NULL AS "was_unread!",
+                  saved.id AS "id?", saved.emptied AS "is_held_back?"
            FROM judged LEFT JOIN saved ON saved.key = judged.key ORDER BY judged.position"#,
         batch.stream_id,
         &keys,
@@ -187,7 +194,7 @@ async fn claim_origins(
     .await?;
     let mut claimed = Vec::with_capacity(updates.len());
     for (row, update) in std::iter::zip(rows, updates) {
-        applied.is_needed |= row.id.is_some() && row.was_unread == Some(true);
+        applied.is_needed |= row.id.is_some() && row.was_unread;
         match (row.id, row.is_held_back) {
             (Some(_), Some(true)) => applied.held_back += 1,
             (Some(id), _) => claimed.push((id, update.facts)),
@@ -197,8 +204,8 @@ async fn claim_origins(
     Ok(claimed)
 }
 
-/// Points records that could not be read to this batch. Their facts stay. Returns whether they already point to an
-/// earlier batch with the same content.
+/// Notes that this batch has records which could not be read. Their facts stay, and still point to the batch they
+/// were read from. Returns whether that is already noted of an earlier batch with the same content.
 async fn claim_unread(
     db: &mut PgConnection,
     batch: Provenance<'_>,
@@ -210,13 +217,13 @@ async fn claim_unread(
                WHERE batches.id = $2 AND earlier.id < $2
            ), known AS (
                SELECT count(*) AS count FROM origins
-               WHERE stream_id = $1 AND key = ANY($3) AND unread AND batch_id IN (SELECT id FROM same)
+               WHERE stream_id = $1 AND key = ANY($3) AND unread_batch_id IN (SELECT id FROM same)
            ), claimed AS (
-               INSERT INTO origins AS origin (stream_id, key, batch_id, checked_at, unread)
-               SELECT $1, key, $2, $4, TRUE FROM UNNEST($3::text[]) AS key
+               INSERT INTO origins AS origin (stream_id, key, batch_id, checked_at, unread_batch_id)
+               SELECT $1, key, $2, $4, $2 FROM UNNEST($3::text[]) AS key
                ON CONFLICT (stream_id, key) DO UPDATE SET
-                   batch_id = EXCLUDED.batch_id, checked_at = EXCLUDED.checked_at, unread = TRUE
-               WHERE origin.batch_id <= EXCLUDED.batch_id
+                   unread_batch_id = $2, checked_at = GREATEST(origin.checked_at, EXCLUDED.checked_at)
+               WHERE GREATEST(origin.batch_id, origin.unread_batch_id) <= $2
            )
            SELECT count = cardinality($3) AND EXISTS (SELECT 1 FROM same) AS "is_known!" FROM known"#,
         batch.stream_id,
@@ -523,7 +530,7 @@ async fn write_documents(
     batch: Provenance<'_>,
     origins: &[i32],
     mut wanted: HashMap<(String, String), DocumentRow>,
-    skipped: &HashSet<String>,
+    kept: &HashSet<String>,
     applied: &mut Applied,
 ) -> Result<(), sqlx::Error> {
     let (kinds, keys): (Vec<String>, Vec<String>) = wanted.keys().cloned().unzip();
@@ -549,7 +556,7 @@ async fn write_documents(
                 wanted.remove(&identity);
             }
             Some(_) => {}
-            None if skipped.contains(&stored.key) => {}
+            None if kept.contains(&stored.key) => {}
             None => gone.push(id),
         }
     }

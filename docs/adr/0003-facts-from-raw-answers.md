@@ -54,8 +54,8 @@ allow is not such a case, because devices do measure them. It is left out.
 reads the batches again in the background, one transaction per batch. Unchanged facts write nothing. A batch that
 no origin refers to any more is deleted after 30 days, if it answered a request for days or for the current
 state. Pushes and changes are kept, because nobody can send them again. One that changes nothing is dropped.
-A record that cannot be read points to the newest batch that has it, so that a later version, which may read it,
-knows whether it still counts.
+A record that cannot be read keeps its facts and the batch they came from, and also points to the newest batch
+that has it, so that a later version, which may read it, knows whether it still counts.
 
 ### 2. Metrics are data, not tables
 
