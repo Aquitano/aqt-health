@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM record_details WHERE ingestion_record_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "500fb9ff9a572e0419f07a76790edb8d6af8b9d5a70f150b0cc05b797d53a3fc"
+}

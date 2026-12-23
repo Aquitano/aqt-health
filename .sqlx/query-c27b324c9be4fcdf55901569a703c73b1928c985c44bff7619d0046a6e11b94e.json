@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE provider_scheduled_sync_configs SET failure_count = 0, next_run_at = $3, updated_at = $3\n         WHERE provider_code = $1 AND provider_instance_id = $2 AND enabled AND next_run_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c27b324c9be4fcdf55901569a703c73b1928c985c44bff7619d0046a6e11b94e"
+}

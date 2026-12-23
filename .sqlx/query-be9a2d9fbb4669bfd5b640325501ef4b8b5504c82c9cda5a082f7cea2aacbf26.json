@@ -1,0 +1,251 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, idempotency_request_hash, scope AS \"scope: ReplayScope\",\n                      string_to_array(replace(metric_types, ' ', ''), ',') AS metric_types, from_date, to_date, wipe,\n                      status AS \"status: ReplayJobStatus\", total_items, completed_items, current_item,\n                      records_replayed, metrics_written, duplicates_skipped, mapping_failures, error_message,\n                      created_at, started_at, updated_at, finished_at\n               FROM replay_jobs WHERE idempotency_key = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "idempotency_request_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "idempotency_request_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "scope: ReplayScope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "metric_types",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "from_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "from_date"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "to_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "to_date"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "wipe",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "wipe"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "status: ReplayJobStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "total_items",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "total_items"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "completed_items",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "completed_items"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "current_item",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "current_item"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "records_replayed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "records_replayed"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "metrics_written",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "metrics_written"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "duplicates_skipped",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "duplicates_skipped"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "mapping_failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "mapping_failures"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "error_message",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "error_message"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "finished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "replay_jobs",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "be9a2d9fbb4669bfd5b640325501ef4b8b5504c82c9cda5a082f7cea2aacbf26"
+}

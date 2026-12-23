@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scalar_samples s\n         SET canonical = NOT s.canonical\n         FROM UNNEST($1::text[], $2::timestamptz[], $3::timestamptz[]) AS touched(metric_type, start_at, end_at)\n         WHERE s.metric_type = touched.metric_type\n           AND s.measured_at >= touched.start_at AND s.measured_at < touched.end_at\n           AND s.canonical <> (SELECT count(*) > 0 FROM scalar_canonical_rule rule WHERE rule.id = s.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TimestamptzArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f573e75f9b6ae6c264da1489a9be9578c768ad27a06ced25d04008298127a83a"
+}

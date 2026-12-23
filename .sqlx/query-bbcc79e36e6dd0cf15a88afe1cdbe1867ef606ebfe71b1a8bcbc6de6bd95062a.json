@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM daily_metric_values WHERE date = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bbcc79e36e6dd0cf15a88afe1cdbe1867ef606ebfe71b1a8bcbc6de6bd95062a"
+}

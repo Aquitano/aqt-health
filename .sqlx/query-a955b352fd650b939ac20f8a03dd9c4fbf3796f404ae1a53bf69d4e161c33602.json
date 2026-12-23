@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE provider_sync_jobs SET status = 'failed', error_message = $2, updated_at = $3, finished_at = $3\n         WHERE status IN ('queued', 'running') AND restart_count >= $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a955b352fd650b939ac20f8a03dd9c4fbf3796f404ae1a53bf69d4e161c33602"
+}

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\"\n           FROM ingestion_records r JOIN ingestion_batches b ON b.id = r.batch_id\n           WHERE b.status = 'processed' AND r.record_type = ANY($1::text[])\n             AND r.record_start_at >= $2 AND r.record_start_at < $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6114cba30b5608bbf915a0ab10f37be18c45a061176a492d9e881b40940d1e97"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ingestion_batches\n         SET status = 'failed', processed_at = NULL, updated_at = $3, error_message = left($2, 2000) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1843d4eb70746d55b3a6e1d01ee2ccd7567d687868d6e7ec6f2ac971cf9e2468"
+}

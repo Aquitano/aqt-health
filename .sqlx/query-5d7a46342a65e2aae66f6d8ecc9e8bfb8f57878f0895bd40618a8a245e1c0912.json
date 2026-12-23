@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sleep_summaries (\n               source_instance_id, ingestion_record_id, provider_record_id, start_at, end_at,\n               time_in_bed_seconds, total_sleep_seconds, light_sleep_seconds, deep_sleep_seconds,\n               rem_sleep_seconds, sleep_efficiency_percent, sleep_latency_seconds, wakeup_latency_seconds,\n               wakeup_duration_seconds, wakeup_count, waso_seconds, sleep_score, rem_episodes_count,\n               out_of_bed_count, awake_duration_seconds, overnight_hrv_rmssd, respiratory_rhythm,\n               breathing_quality, snoring_duration_seconds, apnea_hypopnea_index, movement_score,\n               snoring_episode_count, hr_average_bpm, hr_min_bpm, hr_max_bpm, rr_average, rr_min, rr_max,\n               created_at\n           )\n           SELECT $1, record.id, record.provider_record_id, record.record_start_at, record.record_end_at,\n                  summary.*, $3\n           FROM ingestion_records record\n           CROSS JOIN LATERAL jsonb_to_record(record.normalized_record_json) AS summary(\n               \"timeInBedSeconds\" bigint, \"totalSleepSeconds\" bigint, \"lightSleepSeconds\" bigint,\n               \"deepSleepSeconds\" bigint, \"remSleepSeconds\" bigint, \"sleepEfficiencyPercent\" float8,\n               \"sleepLatencySeconds\" bigint, \"wakeupLatencySeconds\" bigint, \"wakeupDurationSeconds\" bigint,\n               \"wakeupCount\" int, \"wasoSeconds\" bigint, \"sleepScore\" int, \"remEpisodesCount\" int,\n               \"outOfBedCount\" int, \"awakeDurationSeconds\" bigint, \"overnightHrvRmssd\" float8,\n               \"respiratoryRhythm\" float8, \"breathingQuality\" int, \"snoringDurationSeconds\" bigint,\n               \"apneaHypopneaIndex\" float8, \"movementScore\" float8, \"snoringEpisodeCount\" int,\n               \"hrAverageBpm\" int, \"hrMinBpm\" int, \"hrMaxBpm\" int, \"rrAverage\" float8, \"rrMin\" float8,\n               \"rrMax\" float8\n           )\n           WHERE record.id = ANY($2)\n           ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d7a46342a65e2aae66f6d8ecc9e8bfb8f57878f0895bd40618a8a245e1c0912"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT candidate.id AS \"id!\"\n           FROM UNNEST($2::int[], $3::timestamptz[], $4::timestamptz[]) AS candidate(id, start_at, end_at)\n           WHERE EXISTS (\n               SELECT 1 FROM step_samples stored\n               WHERE stored.source_instance_id = $1\n                 AND stored.time_range && tstzrange(candidate.start_at, candidate.end_at, '[)')\n           )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "TimestamptzArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "42e5d311397284d8f63934c0662dff79a3dd3d0ff11b8376236d6466cafc3f4e"
+}

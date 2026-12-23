@@ -69,7 +69,7 @@ services:
         condition: service_healthy
     # systemd starts and restarts the app; a Docker restart would undo an idle exit.
     restart: "no"
-    # Outlasts ktor.deployment.shutdownTimeout so in-flight requests can finish.
+    # Outlasts the app's own 30-second shutdown limit so in-flight requests can finish.
     stop_grace_period: 35s
 
 

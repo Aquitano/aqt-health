@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE provider_oauth_accounts SET\n            access_token_ciphertext = $3,\n            refresh_token_ciphertext = COALESCE($4, refresh_token_ciphertext),\n            token_type = $5,\n            expires_at = $6,\n            scope = COALESCE($7, scope),\n            last_token_refresh_at = $8,\n            last_token_refresh_status = 'success',\n            last_auth_error_code = NULL,\n            last_auth_error_message = NULL,\n            updated_at = $8\n         WHERE id = $1 AND account_status = 'connected' AND refresh_token_ciphertext = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1438cc6c3bde70ddbe1dcc6ce72afd0bda97ddfdc8d0aff6791f69099f558da0"
+}

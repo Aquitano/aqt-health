@@ -1,0 +1,3 @@
+[env]
+# The query! macros check SQL against .sqlx, so a build never depends on what DATABASE_URL points at.
+SQLX_OFFLINE = "true"

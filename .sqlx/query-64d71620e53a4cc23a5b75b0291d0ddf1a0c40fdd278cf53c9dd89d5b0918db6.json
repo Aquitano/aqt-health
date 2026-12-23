@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO canonical_step_samples (\n            date, source_instance_id, step_sample_id, start_at, end_at, steps, algorithm_version, computed_at\n         )\n         SELECT $1, source_instance_id, id, start_at, end_at, steps, $3, $4\n         FROM step_samples WHERE id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Int4Array",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "64d71620e53a4cc23a5b75b0291d0ddf1a0c40fdd278cf53c9dd89d5b0918db6"
+}

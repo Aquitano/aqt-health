@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM sleep_sessions WHERE start_at >= $1 AND start_at < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c8de9187e32bc602b9a63f4abb23be8ec18fe64badfdcf56d5cd2d4f9715dd74"
+}

@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ROW(source.code, instance.provider_instance_id) AS \"source!: Source\",\n                  count(DISTINCT sample.step_sample_id) AS \"samples!\"\n           FROM canonical_step_samples sample\n           JOIN source_instances instance ON instance.id = sample.source_instance_id\n           JOIN sources source ON source.id = instance.source_id\n           WHERE sample.algorithm_version = $1 AND sample.end_at > $2 AND sample.start_at < $3\n             AND sample.date BETWEEN ($2 AT TIME ZONE 'UTC')::date - 1 AND ($3 AT TIME ZONE 'UTC')::date\n             AND ($4::text IS NULL OR source.code = $4)\n             AND ($5::text IS NULL OR instance.provider_instance_id = $5)\n           GROUP BY instance.id, source.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source!: Source",
+        "type_info": "Record",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "samples!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "0b77ba575840a4042cf5ff862ad9e24fdec607074ec9f4bd4be700a057a8855c"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM step_samples WHERE start_at >= $1 AND start_at < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d7e2bf91021f2e06a7b621947e6baee130ff3ca2d34a97612523a29ae6b00b72"
+}

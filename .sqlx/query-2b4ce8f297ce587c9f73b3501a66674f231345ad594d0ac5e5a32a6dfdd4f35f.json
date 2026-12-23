@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", read_only AS \"read_only!\", last_used_at FROM (\n               SELECT id, name, FALSE AS read_only, last_used_at FROM api_clients WHERE api_key_hash = $1 AND enabled\n               UNION ALL\n               SELECT id, name, TRUE, NULL FROM agent_keys WHERE api_key_hash = $1\n           ) client\n           ORDER BY read_only LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "read_only!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_used_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2b4ce8f297ce587c9f73b3501a66674f231345ad594d0ac5e5a32a6dfdd4f35f"
+}

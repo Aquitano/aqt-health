@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT instance.id FROM source_instances instance JOIN sources ON sources.id = instance.source_id\n         WHERE sources.code = $1 AND instance.provider_instance_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "source_instances",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec07933d808395f175fa61a5f09c2ed6a727b1f578ce02860d8a5d6cd39d409d"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO provider_ranks AS stored (family, provider_code, rank)\n         SELECT * FROM UNNEST($1::text[], $2::text[], $3::int[])\n         ON CONFLICT (family, provider_code) DO UPDATE SET rank = EXCLUDED.rank WHERE stored.rank <> EXCLUDED.rank",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0642af2da52e3392a72bcb29bce8ca241038d504a1bb7f451308c33796267e23"
+}

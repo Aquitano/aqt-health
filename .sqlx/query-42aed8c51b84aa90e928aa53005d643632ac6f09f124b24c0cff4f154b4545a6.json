@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO activity_summaries (\n               source_instance_id, ingestion_record_id, provider_record_id, date, distance_meters,\n               active_energy_kcal, total_energy_kcal, elevation_meters, soft_minutes, moderate_minutes,\n               intense_minutes, active_minutes, avg_heart_rate_bpm, min_heart_rate_bpm, max_heart_rate_bpm,\n               created_at\n           )\n           SELECT $1, record.id, record.provider_record_id, (record.record_start_at AT TIME ZONE 'UTC')::date,\n                  summary.*, $3\n           FROM ingestion_records record\n           CROSS JOIN LATERAL jsonb_to_record(record.normalized_record_json) AS summary(\n               \"distanceMeters\" float8, \"activeEnergyKcal\" float8, \"totalEnergyKcal\" float8,\n               \"elevationMeters\" float8, \"softMinutes\" int, \"moderateMinutes\" int, \"intenseMinutes\" int,\n               \"activeMinutes\" int, \"averageHeartRateBpm\" int, \"minHeartRateBpm\" int, \"maxHeartRateBpm\" int\n           )\n           WHERE record.id = ANY($2)\n           ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42aed8c51b84aa90e928aa53005d643632ac6f09f124b24c0cff4f154b4545a6"
+}

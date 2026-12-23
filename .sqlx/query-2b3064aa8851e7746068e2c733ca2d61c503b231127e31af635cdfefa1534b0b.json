@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT performed.title AS \"title!\", performed.template_id AS exercise_template_id,\n                  count(DISTINCT performed.workout_id) AS \"workout_count!\", count(*) AS \"set_count!\",\n                  COALESCE(sum(performed.reps), 0)::bigint AS \"rep_count!\",\n                  max(performed.weight_kg) AS max_weight_kg, sum(performed.volume_kg) AS volume_kg,\n                  max(performed.start_at) AS \"last_at!\",\n                  CASE WHEN $7 THEN ROW(source.code, instance.provider_instance_id) END AS \"source?: Source\"\n           FROM workout_sets performed\n           JOIN source_instances instance ON instance.id = performed.source_instance_id\n           JOIN sources source ON source.id = instance.source_id\n           WHERE performed.start_at >= COALESCE($1::timestamptz, '-infinity')\n             AND performed.start_at < COALESCE($2::timestamptz, 'infinity')\n             AND ($3::text IS NULL OR source.code = $3)\n             AND ($4::text IS NULL OR instance.provider_instance_id = $4)\n             AND ($5::text IS NULL OR strpos(lower(performed.title), lower($5)) > 0)\n             AND ($6::text IS NULL OR performed.template_id = $6)\n           GROUP BY instance.id, source.id, performed.title, performed.template_id\n           ORDER BY max(performed.start_at) DESC, performed.title, instance.id, performed.template_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workout_sets",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "exercise_template_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workout_sets",
+            "name": "template_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "workout_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "set_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "rep_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "max_weight_kg",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "volume_kg",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "last_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "source?: Source",
+        "type_info": "Record",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2b3064aa8851e7746068e2c733ca2d61c503b231127e31af635cdfefa1534b0b"
+}

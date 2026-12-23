@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (quarter.start_at AT TIME ZONE $4)::date AS \"date!\", sum(quarter.count)::bigint AS \"count!\",\n                  min(quarter.min), max(quarter.max), sum(quarter.sum) / sum(quarter.count)::float8 AS \"avg!\"\n           FROM (\n               SELECT date_bin('15 minutes', measured_at, COALESCE($2::timestamptz, $3, 'epoch')) AS start_at,\n                      count(*), min(value), max(value), sum(value)\n               FROM scalar_samples\n               WHERE metric_type = $1 AND canonical\n                 AND measured_at >= COALESCE($2::timestamptz, '-infinity')\n                 AND measured_at < COALESCE($3::timestamptz, 'infinity')\n                 AND source_instance_id = ANY (ARRAY(\n                     SELECT instance.id\n                     FROM source_instances instance JOIN sources source ON source.id = instance.source_id\n                     WHERE ($5::text IS NULL OR source.code = $5)\n                       AND ($6::text IS NULL OR instance.provider_instance_id = $6)\n                 ))\n               GROUP BY 1\n           ) quarter\n           GROUP BY 1 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "min",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "max",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "avg!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e3ea2ade060a54ef9bb62bbd1bf2eb2329f2b666982dda8dc927a6a6a00afdd8"
+}

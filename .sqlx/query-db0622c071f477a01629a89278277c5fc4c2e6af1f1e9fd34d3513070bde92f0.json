@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM provider_scheduled_sync_checkpoints WHERE config_id = $1 AND data_type <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db0622c071f477a01629a89278277c5fc4c2e6af1f1e9fd34d3513070bde92f0"
+}

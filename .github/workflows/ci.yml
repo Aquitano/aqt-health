@@ -7,6 +7,50 @@ on:
       - main
 
 jobs:
+  rust:
+    name: Rust checks and tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aqt_health
+          POSTGRES_PASSWORD: aqt_health
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://aqt_health:aqt_health@localhost:5432/aqt_health
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install sqlx-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sqlx-cli@0.9.1
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Check that .sqlx matches the queries and the schema
+        run: |
+          cargo sqlx migrate run --source crates/storage/migrations
+          cargo sqlx prepare --workspace --check
+
   test:
     name: Gradle tests
     runs-on: ubuntu-latest

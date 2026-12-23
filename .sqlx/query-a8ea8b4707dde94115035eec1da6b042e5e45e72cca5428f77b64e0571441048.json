@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO blood_pressure_measurements (\n            source_instance_id, ingestion_record_id, provider_record_id, measured_at, systolic_mmhg,\n            diastolic_mmhg, heart_rate_bpm, created_at\n         )\n         SELECT $1, r.*, $8 FROM UNNEST($2::int[], $3::text[], $4::timestamptz[], $5::int[], $6::int[], $7::int[]) r\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "TextArray",
+        "TimestamptzArray",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8ea8b4707dde94115035eec1da6b042e5e45e72cca5428f77b64e0571441048"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ingestion_batches\n         SET batch_external_id = batch_external_id || '#failed:' || id, updated_at = $2\n         WHERE id = $1 AND status = 'failed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d9a08dbd06d0aab5b93a9705d8cb71afdccae6855c32f3bc01e1be0b80bb3550"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM pending_derived_rebuilds pending\n         USING UNNEST($1::int[], $2::text[]) AS done(id, revision)\n         WHERE pending.id = done.id AND pending.revision = done.revision",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2dcb7419b22320a558cc24614adca5f50236c87aab15ee02bfb1914ed75c5e23"
+}

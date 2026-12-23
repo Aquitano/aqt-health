@@ -9,12 +9,11 @@ on:
     branches: [main]
     paths:
       - Dockerfile
-      - src/**
-      - build.gradle.kts
-      - settings.gradle.kts
-      - gradle.properties
-      - gradlew
-      - gradle/**
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - .sqlx/**
+      - crates/**
       - .github/workflows/build-api-image.yml
   workflow_dispatch:
 

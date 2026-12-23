@@ -1,0 +1,37 @@
+[package]
+name = "aqt-server"
+description = "The aqt-health server process: configuration, telemetry, startup and shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aqt-health"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aqt-api.workspace = true
+aqt-core.workspace = true
+aqt-providers.workspace = true
+aqt-services.workspace = true
+aqt-storage.workspace = true
+axum.workspace = true
+clap.workspace = true
+humantime.workspace = true
+opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+reqwest.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

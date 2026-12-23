@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT daily.date, daily.metric_type, daily.value,\n                  ROW(source.code, instance.provider_instance_id) AS \"source!: Source\"\n           FROM daily_metric_values daily\n           JOIN source_instances instance ON instance.id = daily.source_instance_id\n           JOIN sources source ON source.id = instance.source_id\n           WHERE daily.metric_type = ANY ($1) AND daily.date BETWEEN $2 AND $3\n             AND ($4::text IS NULL OR source.code = $4)\n             AND ($5::text IS NULL OR instance.provider_instance_id = $5)\n             AND NOT EXISTS (\n                 SELECT FROM daily_metric_values newer\n                 WHERE newer.metric_type = daily.metric_type AND newer.date = daily.date\n                   AND newer.source_instance_id = daily.source_instance_id AND newer.id > daily.id\n             )\n           ORDER BY daily.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "daily_metric_values",
+            "name": "date"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "metric_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "daily_metric_values",
+            "name": "metric_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "value",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "daily_metric_values",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source!: Source",
+        "type_info": "Record",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Date",
+        "Date",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "a874f3df9cdf8ddac3caec6ec42d385376bd8b3e9861e456bc28c0bf712ddd73"
+}

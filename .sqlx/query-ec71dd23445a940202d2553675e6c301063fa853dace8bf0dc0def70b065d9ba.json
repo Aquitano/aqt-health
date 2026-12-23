@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH day AS (\n               SELECT *\n               FROM UNNEST($1::date[], $2::timestamptz[], $3::timestamptz[]) AS day(date, start_at, end_at)\n           ), counted AS MATERIALIZED (\n               SELECT day.date, part.source_instance_id, max(part.bucket_end_at) AS latest_at,\n                      sum(part.value) AS total, count(*) AS count\n               FROM day\n               JOIN canonical_step_day_bucket_contributions part\n                 ON part.bucket_start_at >= day.start_at AND part.bucket_start_at < day.end_at\n               WHERE part.algorithm_version = $4\n               GROUP BY day.date, part.source_instance_id\n           ), without_steps AS (\n               SELECT day.date, point.*\n               FROM day\n               CROSS JOIN LATERAL (\n                   SELECT source_instance_id, max(start_at) AS latest_at, 0::float8 AS total,\n                          count(*) AS count\n                   FROM record_details\n                   WHERE data_type = 'steps' AND start_at >= day.start_at AND start_at < day.end_at\n                     AND source_instance_id = ANY (ARRAY(\n                         SELECT instance.id FROM source_instances instance\n                         JOIN sources source ON source.id = instance.source_id WHERE source.code = $5\n                     ))\n                     AND (SELECT normalized_record_json #>> '{data,count}' FROM ingestion_records\n                          WHERE id = ingestion_record_id) = '0'\n                   GROUP BY source_instance_id\n               ) point\n               WHERE day.date NOT IN (SELECT date FROM counted)\n           )\n           SELECT total.date AS \"date!\", total.source_instance_id AS \"source_instance_id!\",\n                  ROW(source.code, instance.provider_instance_id) AS \"source!: Source\",\n                  total.latest_at AS \"latest_at!\", total.total AS \"total!\", total.count AS \"count!\"\n           FROM (SELECT * FROM counted UNION ALL SELECT * FROM without_steps) total\n           JOIN source_instances instance ON instance.id = total.source_instance_id\n           JOIN sources source ON source.id = instance.source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_instance_id!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "source!: Source",
+        "type_info": "Record",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "latest_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "total!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "DateArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ec71dd23445a940202d2553675e6c301063fa853dace8bf0dc0def70b065d9ba"
+}

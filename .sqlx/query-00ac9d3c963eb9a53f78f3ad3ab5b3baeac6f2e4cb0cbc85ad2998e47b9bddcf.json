@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM sleep_summaries WHERE start_at >= $1 AND start_at < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "00ac9d3c963eb9a53f78f3ad3ab5b3baeac6f2e4cb0cbc85ad2998e47b9bddcf"
+}

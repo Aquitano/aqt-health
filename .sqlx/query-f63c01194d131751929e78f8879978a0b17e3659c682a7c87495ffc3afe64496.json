@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE provider_sync_jobs\n         SET status = $2, batches_count = $3, empty_count = $4, error_count = $5, summary_json = $6,\n             error_message = left($7, 2000), current_data_type = NULL, current_from = NULL, current_to = NULL,\n             updated_at = $8, finished_at = $8\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f63c01194d131751929e78f8879978a0b17e3659c682a7c87495ffc3afe64496"
+}

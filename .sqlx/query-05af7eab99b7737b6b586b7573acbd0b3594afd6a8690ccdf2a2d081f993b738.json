@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO provider_scheduled_sync_configs AS config (\n            provider_code, provider_instance_id, enabled, data_types, cadence_minutes, lookback_days, next_run_at,\n            created_at, updated_at\n         ) VALUES ($1, $2, $3, array_to_string($4::text[], ','), $5, $6, $7, $9, $9)\n         ON CONFLICT (provider_code, provider_instance_id) DO UPDATE SET\n            enabled = EXCLUDED.enabled,\n            data_types = EXCLUDED.data_types,\n            cadence_minutes = EXCLUDED.cadence_minutes,\n            lookback_days = EXCLUDED.lookback_days,\n            next_run_at = EXCLUDED.next_run_at,\n            failure_count = CASE WHEN $8 THEN 0 ELSE config.failure_count END,\n            updated_at = EXCLUDED.updated_at\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "provider_scheduled_sync_configs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool",
+        "TextArray",
+        "Int4",
+        "Int4",
+        "Timestamptz",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "05af7eab99b7737b6b586b7573acbd0b3594afd6a8690ccdf2a2d081f993b738"
+}

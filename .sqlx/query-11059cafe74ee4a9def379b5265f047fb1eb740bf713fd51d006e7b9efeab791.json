@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pending_derived_rebuilds AS pending (\n            source_instance_id, affected_date, revision, attempts, next_attempt_at, created_at, updated_at\n         )\n         SELECT $1, day.date, day.revision, 0, $4, $4, $4\n         FROM UNNEST($2::date[], $3::text[]) AS day(date, revision) ORDER BY day.date\n         ON CONFLICT (source_instance_id, affected_date) DO UPDATE\n         SET revision = EXCLUDED.revision, last_error_message = NULL, updated_at = EXCLUDED.updated_at\n         RETURNING id, revision, affected_date",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "pending_derived_rebuilds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_derived_rebuilds",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "affected_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "pending_derived_rebuilds",
+            "name": "affected_date"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "DateArray",
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "11059cafe74ee4a9def379b5265f047fb1eb740bf713fd51d006e7b9efeab791"
+}

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT data_type, checkpoint_at, last_successful_from FROM provider_scheduled_sync_checkpoints\n         WHERE config_id = $1 ORDER BY data_type",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "data_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_scheduled_sync_checkpoints",
+            "name": "data_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "checkpoint_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "provider_scheduled_sync_checkpoints",
+            "name": "checkpoint_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "last_successful_from",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "provider_scheduled_sync_checkpoints",
+            "name": "last_successful_from"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "25019b10709125d5bb83fdfaf35b7ee655e03cbf2a9f6e7c7ffa40a272e3aeb5"
+}

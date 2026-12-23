@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO metric_catalog AS stored (metric_type, family, unit)\n         SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[])\n         ON CONFLICT (metric_type) DO UPDATE SET family = EXCLUDED.family, unit = EXCLUDED.unit\n         WHERE (stored.family, stored.unit) IS DISTINCT FROM (EXCLUDED.family, EXCLUDED.unit)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30df652284b4f43a6bd175b5a9470bc1d2f1e95de2cf108dbb3e1ded5586fce7"
+}

@@ -7,11 +7,11 @@
 
 `aqt-health` syncs Withings, Google Health and Hevy into one personal PostgreSQL database. The [CLI](#reading-data) lets you and your agents check connections, start syncs, import Android Health Connect backups and query the results as JSON.
 
-The single-user API runs on Kotlin and Ktor. It uses Exposed for database access and Flyway for migrations.
+The single-user API is a Rust server built on axum and sqlx. [CONTRIBUTING.md](CONTRIBUTING.md#code-layout) describes how its crates fit together.
 
 ## Run locally
 
-You need JDK 25 (`mise.toml` pins Temurin 25) and Docker.
+You need Rust and Docker. `rust-toolchain.toml` pins the compiler version, which rustup installs on first use. `mise install` works too.
 
 The compose file does not publish PostgreSQL to the host. Copy the override that does, then start the database:
 
@@ -24,30 +24,31 @@ Then run the app against it:
 
 ```bash
 export AQT_HEALTH_BOOTSTRAP_API_KEY="local-dev-key"
-./gradlew run
+cargo run -- serve
 ```
 
-In PowerShell, set `$env:AQT_HEALTH_BOOTSTRAP_API_KEY = "local-dev-key"` and run `.\gradlew.bat run`. The database defaults match the compose file, and Flyway migrates the schema at startup.
+In PowerShell, set `$env:AQT_HEALTH_BOOTSTRAP_API_KEY = "local-dev-key"` first. The database defaults match the compose file, and the server migrates the schema when it starts. The first build takes a few minutes and needs no database, because the queries are checked against the metadata in `.sqlx`.
 
 `curl http://localhost:8080/api/v2/admin/health` needs no key. The other endpoints, apart from the OAuth callbacks, take `Authorization: Bearer <api-key>`. Outside production, `/openapi` serves the spec and `/swagger` serves Swagger UI.
 
 ## Configuration
 
-`src/main/resources/application.yaml` maps environment variables to config, and `AppConfig.kt` validates them at startup.
+The server reads environment variables only. [`crates/server/src/config.rs`](crates/server/src/config.rs) checks all of them at startup and lists every problem at once. A blank variable counts as unset.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
 | `AQT_HEALTH_ENV` | `local` | `local` or `production`; see [production validation](#production-validation) |
-| `AQT_HEALTH_JDBC_URL` | `jdbc:postgresql://localhost:5432/aqt_health` | Database URL |
+| `AQT_HEALTH_JDBC_URL` | `jdbc:postgresql://localhost:5432/aqt_health` | Database URL, with or without the `jdbc:` prefix |
 | `AQT_HEALTH_DB_USER`, `AQT_HEALTH_DB_PASSWORD` | `aqt_health` | Database credentials |
-| `AQT_HEALTH_DB_MAX_POOL_SIZE` | `10` | Hikari pool size |
+| `AQT_HEALTH_DB_MAX_POOL_SIZE` | `10` | Most open database connections |
 | `AQT_HEALTH_DB_IDLE_IN_TRANSACTION_TIMEOUT` | `1m` | PostgreSQL ends an app session left idle inside a transaction after this long |
 | `AQT_HEALTH_INGESTION_MAX_BODY_BYTES` | `33554432` | Largest ingestion request body; larger ones get `413` |
 | `AQT_HEALTH_BOOTSTRAP_CLIENT_NAME` | `local-admin` | Name of the API client created from the bootstrap key |
 | `AQT_HEALTH_BOOTSTRAP_API_KEY` | empty | API key to create or rotate at startup |
 | `AQT_HEALTH_HEVY_API_KEY` | empty | Optional [personal Hevy key](https://developers.hevy.com/api-key) for the server |
 | `AQT_HEALTH_LOG_FORMAT` | `text` | `text` or `json` log lines on stdout |
+| `AQT_HEALTH_SQL_LOG_LEVEL` | `info` | `debug` logs every SQL statement; `off` also silences the warnings about slow ones |
 | `AQT_HEALTH_IDLE_EXIT_AFTER` | empty | Exit with code 0 once nothing has run for this long, such as `10m`, and at least `2m`; empty keeps the app up. See [deployment](#deployment) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Turns on OTLP export; see [telemetry](#telemetry) |
 
@@ -76,7 +77,7 @@ The check rejects values that contain placeholder markers such as `replace-with`
 
 Copy `.env.example` to `.env` for real values; git ignores `.env`. The example's top block is a production template, and the commented block at the end holds local values.
 
-Docker Compose reads `.env` on its own, but `./gradlew run` does not. Load it into the shell first:
+Docker Compose reads `.env` on its own, but `cargo run` does not. Load it into the shell first:
 
 ```bash
 set -a; . ./.env; set +a
@@ -116,7 +117,7 @@ The owner API accepts `POST /api/v2/admin/agent-keys` with `{"name":"sleep"}`, `
 
 ## Telemetry
 
-Logs always go to stdout. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` also exports HTTP server metrics and every log event over OTLP/HTTP. The OpenTelemetry SDK reads the standard `OTEL_*` variables. The app only sets the defaults for the service name (`aqt-health`), the protocol (`http/protobuf`) and traces (off). For OpenObserve:
+Logs always go to stdout. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` also exports the duration of every HTTP request (`http.server.request.duration`) and every log event over OTLP/HTTP. The other `OTEL_EXPORTER_OTLP_*` variables and `OTEL_RESOURCE_ATTRIBUTES` work as OpenTelemetry defines them. `OTEL_SERVICE_NAME` alone sets the service name, which defaults to `aqt-health`. Only OTLP over HTTP with protobuf and without compression is supported, and leaving the endpoint empty is the only way to turn the export off. Traces are not exported. An export that fails is logged to stdout. For OpenObserve:
 
 ```sh
 OTEL_EXPORTER_OTLP_ENDPOINT=https://openobserve.example.com/api/<organization>
@@ -134,7 +135,7 @@ On the server, put `docker-compose.deploy.yml` and a filled-in `.env` in a direc
 
 ### On demand
 
-The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. With the image's AOT cache, a cold read through the socket took a median of 3.2 seconds on a busy 8-core machine. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
+The app runs only while it syncs or answers a request. systemd listens on `127.0.0.1:8080` and starts the app container on the first connection. That connection waits in the kernel backlog while the app starts, so it is never refused. On a busy 8-core machine, ten cold reads through the socket took a median of 2.2 seconds. About 0.6 seconds of that pass between `docker run` and the answer. systemd, compose and the unit's check once per second take the rest. Once nothing has run for `AQT_HEALTH_IDLE_EXIT_AFTER` (`10m` in the deploy file), the app exits with code 0 and systemd waits for the next connection. PostgreSQL stays up with 32 MB of shared buffers and room for 20 connections, and the app's pool takes 4 of them.
 
 The host needs systemd, Docker with the compose plugin, and curl. The units use curl to wait for the app to answer and to wake it on a timer.
 
@@ -250,7 +251,7 @@ The API then listens on `127.0.0.1:8080`, or on `AQT_HEALTH_API_PORT`, so put a 
 
 The ingestion log (`ingestion_batches` and `ingestion_records`) is the source of truth. Provider syncs and the ingestion endpoint append to it, and its rows are never deleted. The metric data is a projection of the log: the per-provider metric tables, the canonical tables that pick one source where providers overlap, and the daily step buckets. `POST /api/v2/admin/replay` rebuilds projections from the log. [ADR 0001](docs/adr/0001-single-user-event-log-with-projections.md) records this design and the single-user constraint.
 
-Reads return the canonical result. Where providers overlap, the better-ranked one wins, and the ranking is per metric in `MetricCatalogBootstrap`. A `provider` filter narrows the canonical result, so `provider=withings` returns the rows Withings won, not everything Withings recorded.
+Reads return the canonical result. Where providers overlap, the better-ranked one wins, and `PROVIDER_RANKS` in [`crates/core/src/metrics.rs`](crates/core/src/metrics.rs) holds the ranking per metric family. A `provider` filter narrows the canonical result, so `provider=withings` returns the rows Withings won, not everything Withings recorded.
 
 ## Ingesting data
 
@@ -336,7 +337,7 @@ Between consecutive sessions, `repDelta` compares the most reps at the same weig
 
 ## Google Health provider
 
-The server requests [all available sources](https://developers.google.com/health/filters) and keeps the response pages in the ingestion log. It uses Google's generated v4 client for reconciled measurements and daily roll-ups. It also reads list-only records, account data and [v4beta data types](https://developers.google.com/health/data-types) over HTTP.
+The server requests [all available sources](https://developers.google.com/health/filters) and keeps the response pages in the ingestion log. It reads reconciled measurements, daily roll-ups, list-only records and account data from the v4 API, and some [data types](https://developers.google.com/health/data-types) from v4beta.
 
 Google Cloud setup:
 
@@ -465,20 +466,14 @@ Ingestion records keep their own field names, because the log stores records in 
 
 ## Tests
 
-```bash
-./gradlew test             # unit tests, no database
-./gradlew integrationTest  # PostgreSQL tests
-./gradlew check            # both
-```
-
-Integration tests use Testcontainers, so Docker must be running. Without Docker, point them at an existing database and each test gets its own schema:
+Most tests run against PostgreSQL 17. `DATABASE_URL` names a server where the user may create databases and extensions. Each test creates a migrated database of its own and drops it when it passes.
 
 ```bash
-export AQT_HEALTH_TEST_JDBC_URL="jdbc:postgresql://localhost:5432/aqt_health_test"
-export AQT_HEALTH_TEST_DB_USER="aqt_health"
-export AQT_HEALTH_TEST_DB_PASSWORD="aqt_health"
-./gradlew check
+export DATABASE_URL="postgres://aqt_health:aqt_health@localhost:5432/aqt_health"
+cargo test --workspace
 ```
+
+The user of the local compose database has these rights.
 
 The CLI has its own checks: `bun run typecheck` and `bun test` in `cli/`.
 

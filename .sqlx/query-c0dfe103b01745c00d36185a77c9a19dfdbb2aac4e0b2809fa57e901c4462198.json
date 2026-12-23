@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(first.at) AS first, max(last.at) AS last\n         FROM UNNEST($1::text[]) AS requested(record_type)\n         CROSS JOIN LATERAL (\n            SELECT r.record_start_at AS at FROM ingestion_records r JOIN ingestion_batches b ON b.id = r.batch_id\n            WHERE r.record_type = requested.record_type AND r.record_start_at IS NOT NULL AND b.status = 'processed'\n            ORDER BY r.record_start_at LIMIT 1\n         ) first\n         CROSS JOIN LATERAL (\n            SELECT r.record_start_at AS at FROM ingestion_records r JOIN ingestion_batches b ON b.id = r.batch_id\n            WHERE r.record_type = requested.record_type AND r.record_start_at IS NOT NULL AND b.status = 'processed'\n            ORDER BY r.record_start_at DESC LIMIT 1\n         ) last",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "last",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "c0dfe103b01745c00d36185a77c9a19dfdbb2aac4e0b2809fa57e901c4462198"
+}
