@@ -7,7 +7,7 @@ import { Unzip, UnzipInflate } from "fflate";
 type Row = Record<string, string | number | Uint8Array | null>;
 type Table = { name: string; columns: Set<string> };
 type Child = { name: string; parent: string; key: string; target: string };
-type Batch = { providerInstanceId: string; dataType: string; records: string[]; sourceCount: number; bytes: number };
+type Batch = { account: string; dataType: string; records: string[]; bytes: number };
 
 const maxDatabaseBytes = 2 * 1024 ** 3;
 
@@ -125,7 +125,7 @@ function exercises(segments: Row[]) {
       ? (segment_end_time - segment_start_time) / 1000 : undefined;
     return [{
       title: segmentNames[segment_type] ?? `Segment ${segment_type}`,
-      sets: [{ type: "segment", reps: repetitions_count, durationSeconds }],
+      sets: [{ type: "segment", reps: repetitions_count ?? undefined, durationSeconds }],
     }];
   });
 }
@@ -134,69 +134,79 @@ function encode(value: Row[string] | undefined) {
   return value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value;
 }
 
-function* metrics(dataType: string, id: string, startAt: string, endAt: string | undefined, row: Row, samples: Record<string, Row[]>) {
-  const providerRecordId = `${id}:metric`;
-  const scalar = (metricType: string, value: number) => ({ type: "scalar", providerRecordId, measuredAt: startAt, metricType, value });
-  switch (dataType) {
-    case "weight":
-      if (typeof row.weight === "number" && row.weight > 0) yield scalar("weight", row.weight / 1000);
-      break;
-    case "height":
-      if (typeof row.height === "number" && row.height > 0) yield scalar("height", row.height * 100);
-      break;
-    case "bone-mass":
-      if (typeof row.mass === "number" && row.mass > 0) yield scalar("bone_mass", row.mass / 1000);
-      break;
-    case "body-fat":
-    case "oxygen-saturation":
-      if (typeof row.percentage === "number" && row.percentage >= 0 && row.percentage <= 100) {
-        yield scalar(dataType.replace("-", "_"), row.percentage);
-      }
-      break;
-    case "vo2-max": {
-      const value = row.vo2_milliliters_per_minute_kilogram;
-      if (typeof value === "number" && value > 0) yield scalar("vo2_max", value);
-      break;
-    }
-    case "respiratory-rate":
-      if (typeof row.rate === "number" && row.rate >= 5 && row.rate <= 80) yield scalar("respiratory_rate", row.rate);
-      break;
-    case "resting-heart-rate": {
-      const bpm = row.beats_per_minute;
-      if (typeof bpm === "number" && bpm >= 25 && bpm <= 250) yield { ...scalar("heart_rate", bpm), context: "resting" };
-      break;
-    }
-    case "blood-pressure": {
-      if (typeof row.systolic !== "number" || typeof row.diastolic !== "number") break;
-      const systolicMmhg = Math.round(row.systolic);
-      const diastolicMmhg = Math.round(row.diastolic);
-      if (systolicMmhg >= 60 && systolicMmhg <= 300 && diastolicMmhg >= 30 && diastolicMmhg <= 200 && systolicMmhg > diastolicMmhg) {
-        yield { type: "blood_pressure", providerRecordId, measuredAt: startAt, systolicMmhg, diastolicMmhg };
-      }
-      break;
-    }
-    case "steps":
-      if (row.count === 0) {
-        yield { type: "step_interval_deletion", providerRecordId, deletedAt: startAt };
-      } else if (endAt && endAt > startAt && typeof row.count === "number" && row.count > 0) {
-        yield { type: "step_interval", providerRecordId, startAt, endAt, steps: row.count };
-      }
-      break;
-    case "sleep-session": {
-      // The server stores sleep in whole seconds and refuses a session or stage shorter than one.
-      if (!endAt || Date.parse(endAt) - Date.parse(startAt) < 1000) break;
-      const names = ["unknown", "awake", "asleep", "awake", "light", "deep", "rem", "awake"];
-      const stages = (samples.sleep_stages_table ?? []).flatMap(({ stage_type, stage_start_time, stage_end_time }) => {
-        if (typeof stage_type !== "number" || typeof stage_start_time !== "number" || typeof stage_end_time !== "number") return [];
-        const from = new Date(stage_start_time).toISOString();
-        const to = new Date(stage_end_time).toISOString();
-        if (stage_end_time - stage_start_time < 1000 || from < startAt || to > endAt) return [];
-        return [{ stage: names[stage_type] ?? "unknown", startAt: from, endAt: to }];
-      });
-      yield { type: "sleep_session", providerRecordId, startAt, endAt, stages };
-      break;
-    }
+type Times = { start: string; end: string | undefined };
+type Samples = Record<string, Row[]>;
+
+/** How a column of Health Connect becomes a metric. Its units are grams, metres, calories, litres and watts. */
+type Column = { metric: string; column: string; times?: number; context?: string };
+const columns: Record<string, Column> = {
+  weight: { metric: "weight", column: "weight", times: 0.001 },
+  height: { metric: "height", column: "height", times: 100 },
+  "bone-mass": { metric: "bone_mass", column: "mass", times: 0.001 },
+  "lean-body-mass": { metric: "fat_free_mass", column: "mass", times: 0.001 },
+  "body-fat": { metric: "body_fat", column: "percentage" },
+  "oxygen-saturation": { metric: "oxygen_saturation", column: "percentage" },
+  "vo2-max": { metric: "vo2_max", column: "vo2_milliliters_per_minute_kilogram" },
+  "respiratory-rate": { metric: "respiratory_rate", column: "rate" },
+  "resting-heart-rate": { metric: "resting_heart_rate", column: "beats_per_minute" },
+  "heart-rate-variability-rmssd": { metric: "hrv_rmssd", column: "heart_rate_variability_millis" },
+  "body-temperature": { metric: "core_body_temperature", column: "temperature" },
+  "basal-metabolic-rate": { metric: "basal_metabolic_rate", column: "basal_metabolic_rate", times: 86_400 / 4_184 },
+  steps: { metric: "steps", column: "count" },
+  distance: { metric: "distance", column: "distance" },
+  "floors-climbed": { metric: "floors", column: "floors" },
+  "elevation-gained": { metric: "elevation_gain", column: "elevation" },
+  "active-calories-burned": { metric: "active_energy", column: "energy", times: 0.001 },
+  "total-calories-burned": { metric: "total_energy", column: "energy", times: 0.001 },
+  hydration: { metric: "water_intake", column: "volume", times: 1000 },
+};
+/** Types with many values per record, by the table that has them. */
+const series: Record<string, Column & { table: string; range: [number, number] }> = {
+  "heart-rate": { metric: "heart_rate", table: "heart_rate_record_series_table", column: "beats_per_minute", range: [25, 250] },
+  speed: { metric: "speed", table: "speed_record_table", column: "speed", range: [0, Infinity] },
+};
+const stageNames = ["unknown", "awake", "asleep", "awake", "light", "deep", "rem", "awake"];
+
+const iso = (millis: number) => new Date(millis).toISOString();
+// Scaling 74.5 kg from 74500 g must not give 74.50000000000001.
+const scale = (value: number, times = 1) => Number((value * times).toFixed(6));
+
+/** The facts of a record, or nothing for a type that is kept as it is. */
+function facts(dataType: string, { start, end }: Times, row: Row, samples: Samples): object[] | undefined {
+  const single = columns[dataType];
+  if (single) {
+    const value = row[single.column];
+    // An amount of zero says nothing, and a measurement of zero did not happen.
+    if (typeof value !== "number" || value === 0) return [];
+    const time = end ? { type: "interval", start, end } : { type: "sample", at: start };
+    return [{ ...time, metric: single.metric, value: scale(value, single.times) }];
   }
+  const many = series[dataType];
+  if (many) {
+    const [min, max] = many.range;
+    return (samples[many.table] ?? []).flatMap((sample) => {
+      const { epoch_millis: at, [many.column]: value } = sample;
+      // The server refuses a record with an impossible value, and one bad reading should not cost the day.
+      return typeof at === "number" && typeof value === "number" && value >= min && value <= max ? [{ type: "sample", metric: many.metric, at: iso(at), value }] : [];
+    });
+  }
+  if (dataType === "blood-pressure") {
+    return (["systolic", "diastolic"] as const).flatMap((part) => {
+      const value = row[part];
+      return typeof value === "number" ? [{ type: "sample", metric: `blood_pressure_${part}`, at: start, value }] : [];
+    });
+  }
+  if (dataType === "sleep-session" && end) {
+    const stages = (samples.sleep_stages_table ?? []).flatMap(({ stage_type, stage_start_time, stage_end_time }) => {
+      if (typeof stage_type !== "number" || typeof stage_start_time !== "number" || typeof stage_end_time !== "number") return [];
+      const [from, to] = [iso(stage_start_time), iso(stage_end_time)];
+      if (from < start || to > end || from >= to) return [];
+      return [{ stage: stageNames[stage_type] ?? "unknown", start: from, end: to }];
+    });
+    // Some apps record only that someone slept.
+    return [{ type: "sleep", start, end, data: { stages: stages.length ? stages : [{ stage: "asleep", start, end }] } }];
+  }
+  return undefined;
 }
 
 function* recordsFromDatabase(db: Database) {
@@ -210,30 +220,25 @@ function* recordsFromDatabase(db: Database) {
       if (!uuid || typeof time !== "number") throw new Error(`Missing UUID or time in ${name} row ${row.row_id}`);
       const samples = Object.fromEntries(streams.map(stream => [stream.name, stream.take(row.row_id)]));
       const app = typeof row.app_info_id === "number" ? apps.get(row.app_info_id) : undefined;
+      const times = { start: iso(time), end: typeof row.end_time === "number" ? iso(row.end_time) : undefined };
       const data = {
         ...row,
         package_name: app,
         device: typeof row.device_info_id === "number" ? devices.get(row.device_info_id) : undefined,
         ...samples,
       };
-      const base = {
-        providerRecordId: `${dataType}:${uuid}`,
-        startAt: new Date(time).toISOString(),
-        endAt: typeof row.end_time === "number" ? new Date(row.end_time).toISOString() : undefined,
-      };
-      const record = dataType === "exercise-session"
+      const whole = dataType === "exercise-session"
         ? {
-            ...base, type: "workout",
-            title: typeof row.title === "string" && row.title.trim() ? row.title : "Exercise session",
-            activityType: `health-connect:${row.exercise_type}`, notes: row.notes,
-            exercises: exercises(samples.exercise_segments_table ?? []), details: data,
+            type: "workout", start: times.start, end: times.end,
+            data: {
+              title: typeof row.title === "string" && row.title.trim() ? row.title : "Exercise session",
+              activity: `health-connect:${row.exercise_type}`, notes: row.notes ?? undefined,
+              exercises: exercises(samples.exercise_segments_table ?? []), details: data,
+            },
           }
-        : { ...base, type: "data_point", dataType, data };
-      const providerInstanceId = app ? `health-connect:${app}` : "health-connect-export";
-      yield { dataType, providerInstanceId, record, source: true };
-      for (const metric of metrics(dataType, base.providerRecordId, base.startAt, base.endAt, row, samples)) {
-        yield { dataType, providerInstanceId, record: metric, source: false };
-      }
+        : { type: "document", kind: dataType, ...times, data };
+      const record = { key: `${dataType}:${uuid}`, facts: facts(dataType, times, row, samples) ?? [whole] };
+      yield { dataType, account: app ?? "export", record };
     }
   }
 }
@@ -256,16 +261,15 @@ export async function* healthConnectBatches(file: string, maxBytes = maxDatabase
         pending.clear();
         dataType = item.dataType;
       }
-      const { providerInstanceId } = item;
+      const { account } = item;
       const json = JSON.stringify(item.record, (_, value: unknown) => value instanceof Uint8Array ? encode(value) : value);
       const bytes = Buffer.byteLength(json);
-      let batch = pending.get(providerInstanceId);
+      let batch = pending.get(account);
       if (!batch || batch.records.length >= 500 || batch.bytes + bytes > 4_000_000) {
         if (batch) yield batch;
-        batch = { providerInstanceId, dataType, sourceCount: 0, bytes: 0, records: [] };
-        pending.set(providerInstanceId, batch);
+        batch = { account, dataType, bytes: 0, records: [] };
+        pending.set(account, batch);
       }
-      if (item.source) batch.sourceCount++;
       batch.records.push(json);
       batch.bytes += bytes;
     }

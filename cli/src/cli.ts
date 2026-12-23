@@ -8,52 +8,6 @@ export type Env = Readonly<Record<string, string | undefined>>;
 const DEFAULT_URL = "http://localhost:8080";
 const DEFAULT_MAX_ITEMS = 50_000;
 
-const HELP = `aqt-health reads health data and manages syncs. Results are JSON.
-
-Read data
-  aqt-health day [YYYY-MM-DD] [modules=steps,sleep,workouts] [timezone=Europe/Berlin]
-  aqt-health brief [YYYY-MM-DD]          Compare sleep and recovery with the prior week
-  aqt-health workouts [exercise="bench press"] [latest=true] [provider=hevy]
-  aqt-health lifts ["bench press"]        Summarize sets, reps, top weight and volume
-  aqt-health progress ["bench press"]     Compare working sets from recent sessions
-  aqt-health data-points [type]          List available data, or read one type
-  aqt-health status [provider]           Check connections and granted data types
-  aqt-health sync-job <provider> [id]    Check a job (default latest)
-  aqt-health schedule <provider>         Read the account's sync schedule
-  aqt-health endpoints [path]            List read endpoints or inspect parameters
-  aqt-health get <path> [name=value]...  Read an API path such as metrics/heart_rate/daily
-
-Manage read-only keys with an owner key
-  aqt-health agent-key create <name>     Returns the secret once
-  aqt-health agent-key list              Show active names and IDs
-  aqt-health agent-key revoke <id>       Disable one key immediately
-
-Sync data
-  aqt-health connect <google-health|withings>  Get the consent URL for a connection
-  aqt-health sync <provider> [dataTypes=...] [from=... to=...] [pageSize=...]
-  aqt-health schedule <provider> enabled=true [cadenceMinutes=...] [lookbackDays=...] [dataTypes=...]
-  aqt-health import-health-connect <backup.zip|export.db> [--apply]
-
-Use hevy, google-health or withings. Sync starts a job and returns its ID.
-Hevy reads all changes by default. Google and Withings read the past seven days.
-Use ISO timestamps for from and to. Separate data types with commas.
-Pass providerInstanceId=... to select an account. Set enabled=false to pause a schedule.
-The Health Connect import previews counts locally. --apply uploads records to your server.
-
-Options
-  --pretty           Indent the JSON
-  --all              Follow cursors on paged reads
-  --max-items <n>    With --all, stop after a page brings the count to at least n
-                     (default ${DEFAULT_MAX_ITEMS}). Continue with meta.nextCursor.
-
-Environment
-  AQT_HEALTH_URL        API base URL (default ${DEFAULT_URL})
-  AQT_HEALTH_API_KEY    API key for the server
-  AQT_HEALTH_TIMEZONE   Time zone for day and brief (default local)
-
-Errors are JSON on stderr. Exit code 1 means a failed request or import, 2 means a usage error.
-`;
-
 type Failure = { exitCode: 1 | 2; body: unknown };
 type Result<T> = { ok: true; value: T } | { ok: false; failure: Failure };
 
@@ -68,26 +22,148 @@ const requestError = (code: string, message: string): Result<never> => ({
 });
 
 type Config = { baseUrl: URL; basePath: string; apiKey: string };
+type Flags = { all: boolean; maxItems: number; apply: boolean };
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Fields = Readonly<Record<string, string>>;
+type Call = { config: Config; argument: string | undefined; fields: Fields; flags: Flags };
 
-type GetCommand = {
-  kind: "get";
-  path: string;
-  params: ReadonlyArray<readonly [name: string, value: string]>;
-  all: boolean;
-  maxItems: number;
-  pretty: boolean;
+type Command = {
+  /** What follows the name, for example `<id>` or `[date]`. The brackets decide whether an argument is needed. */
+  usage: string;
+  about: string;
+  /** Works without a server. */
+  isLocal?: (flags: Flags) => boolean;
+  run: (call: Call) => Promise<Result<unknown>>;
 };
-type Write =
-  | { method: "PUT" | "POST"; body: string; idempotencyKey?: string }
-  | { method: "DELETE"; body?: never; idempotencyKey?: never };
-type Command =
-  | { kind: "help" }
-  | { kind: "endpoints"; path: string | undefined; pretty: boolean }
-  | { kind: "connect"; provider: "google-health" | "withings"; pretty: boolean }
-  | { kind: "schedule"; provider: string; instance: string | undefined; request: Write | undefined; pretty: boolean }
-  | { kind: "write"; path: string; request: Write; pretty: boolean }
-  | { kind: "import"; file: string; apply: boolean; pretty: boolean }
-  | GetCommand;
+
+/** Reads one path. An argument becomes the last part of it, or the parameter `argumentAs`. */
+function reads(usage: string, about: string, path: string, argumentAs?: string): Command {
+  return {
+    usage,
+    about,
+    run: ({ config, argument, fields, flags }) =>
+      argument === undefined || !argumentAs
+        ? read(config, argument === undefined ? path : `${path}/${encodeURIComponent(argument)}`, fields, flags)
+        : read(config, path, { [argumentAs]: argument, ...fields }, flags),
+  };
+}
+
+const groups: Record<string, Record<string, Command>> = {
+  "Read health data": {
+    brief: reads("[date]", "Last night and yesterday next to what is usual", "brief", "date"),
+    day: {
+      usage: "[date]",
+      about: "Everything of one day (default today)",
+      run: ({ config, argument, fields, flags }) => read(config, `days/${encodeURIComponent(argument ?? "today")}`, fields, flags),
+    },
+    days: reads("[first=] [last=]", "The main numbers of each day", "days"),
+    metrics: reads("", "Every metric and what is stored of it", "metrics"),
+    metric: reads("<metric> [first=] [last=] [resolution=day]", "A metric per 15m, hour, day, week or month", "metrics"),
+    values: {
+      usage: "<metric> [first=] [last=] [sourceId=]",
+      about: "The values of a metric as its sources sent them",
+      run: ({ config, argument = "", fields, flags }) =>
+        read(config, `metrics/${encodeURIComponent(argument)}/values`, fields, flags),
+    },
+    sleep: reads("[first=] [last=] [stages=true]", "Nights and naps", "sleep"),
+    workouts: reads("[id] [first=] [last=]", "Workouts, or one with everything about it", "workouts"),
+    exercises: reads("[key] [limit=]", "Logged exercises with their best sets, or one from workout to workout", "exercises"),
+    documents: {
+      usage: "[kind] [first=] [last=]",
+      about: "The kinds of stored documents, or those of one kind",
+      run: ({ config, argument, fields, flags }) =>
+        argument ? read(config, "documents", { kind: argument, ...fields }, flags) : read(config, "documents/kinds", fields, flags),
+    },
+    endpoints: {
+      usage: "[path]",
+      about: "Every read endpoint, or the parameters of one",
+      run: ({ config, argument }) => describeEndpoints(config, argument),
+    },
+    get: {
+      usage: "<path> [name=value]...",
+      about: "Read any path of the API, such as metrics/weight",
+      run: ({ config, argument = "", fields, flags }) => read(config, argument, fields, flags),
+    },
+  },
+  "Sync sources": {
+    sources: reads("", "Every source with the state of its streams", "sources"),
+    providers: reads("", "The services the server can fetch from", "providers"),
+    connect: {
+      usage: "<provider>",
+      about: "Get the page that connects an account, new or again",
+      run: ({ config, argument = "" }) => send(config, "POST", `connections/${encodeURIComponent(argument)}`),
+    },
+    disconnect: {
+      usage: "<source>",
+      about: "Forget the tokens of an account and keep its data",
+      run: ({ config, argument }) => withSource(config, argument, (id) => send(config, "DELETE", `sources/${id}`)),
+    },
+    configure: {
+      usage: "<source> [syncEnabled=] [cadenceMinutes=] [lookbackDays=] [enable=streams] [disable=streams]",
+      about: "Change how a source syncs",
+      run: ({ config, argument, fields }) => {
+        const update = sourceUpdate(fields);
+        return update.ok ? withSource(config, argument, (id) => send(config, "PATCH", `sources/${id}`, update.value)) : Promise.resolve(update);
+      },
+    },
+    sync: {
+      usage: "[source] [streams=a,b] [first=2020-01-01] [last=]",
+      about: "Sync now, from where each stream is or from a day on",
+      run: ({ config, argument, fields: { streams, ...days } }) => {
+        const body = { ...days, ...(streams && { streams: list(streams) }) };
+        return argument === undefined
+          ? send(config, "POST", "syncs", body)
+          : withSource(config, argument, (sourceId) => send(config, "POST", "syncs", { sourceId, ...body }));
+      },
+    },
+    syncs: reads("[id] [limit=]", "The last syncs, or how one goes", "syncs"),
+    "import-health-connect": {
+      usage: "<backup.zip|export.db> [--apply]",
+      about: "Count the records of an Android backup, or send them with --apply",
+      isLocal: ({ apply }) => !apply,
+      run: ({ config, argument = "", flags }) => importHealthConnect(argument, flags.apply ? config : undefined),
+    },
+  },
+  "Manage API keys": {
+    keys: reads("", "Every key, without the keys themselves", "keys"),
+    "create-key": {
+      usage: "<name> role=<reader|ingest|owner>",
+      about: "Create a key, which is shown once",
+      run: ({ config, argument, fields }) => send(config, "POST", "keys", { name: argument, ...fields }),
+    },
+    "revoke-key": {
+      usage: "<id>",
+      about: "Stop a key from working",
+      run: ({ config, argument = "" }) => send(config, "DELETE", `keys/${encodeURIComponent(argument)}`),
+    },
+  },
+};
+const commands: Readonly<Record<string, Command>> = Object.assign({}, ...Object.values(groups));
+
+const HELP = `aqt-health reads health data and manages syncs. Results are JSON.
+
+${Object.entries(groups)
+  .map(([title, group]) => {
+    const lines = Object.entries(group).map(([name, { usage, about }]) => `  aqt-health ${name} ${usage}`.trimEnd() + `\n      ${about}`);
+    return `${title}\n${lines.join("\n")}`;
+  })
+  .join("\n\n")}
+
+A source is its ID or the name of its provider, such as withings. Days are YYYY-MM-DD and include the last one.
+Reads that depend on where days start take timezone=Europe/Vienna. The server has a default.
+
+Options
+  --pretty           Indent the JSON
+  --all              Read every page of a list
+  --max-items <n>    With --all, stop after a page brings the count to at least n
+                     (default ${DEFAULT_MAX_ITEMS}). Continue with offset= and the returned next.
+
+Environment
+  AQT_HEALTH_URL      Where the server is (default ${DEFAULT_URL})
+  AQT_HEALTH_API_KEY  A key of the server
+
+Errors are JSON on stderr. Exit code 1 means a failed request or import, 2 means a usage error.
+`;
 
 const options = {
   apply: { type: "boolean", default: false },
@@ -97,190 +173,38 @@ const options = {
   help: { type: "boolean", short: "h", default: false },
 } as const satisfies ParseArgsOptionsConfig;
 
-function parseFlags(argv: string[]) {
+type Parsed = { command: Command; argument: string | undefined; fields: Fields; flags: Flags; pretty: boolean };
+
+function parseCommand(argv: string[]): Result<Parsed | "help"> {
+  let parsed: ReturnType<typeof parseArgs<{ allowPositionals: true; options: typeof options }>>;
   try {
-    return ok(parseArgs({ args: argv, allowPositionals: true, options }));
+    parsed = parseArgs({ args: argv, allowPositionals: true, options });
   } catch (error) {
     const reason = error instanceof Error ? error.message.split(". ", 1)[0] : String(error);
-    return usageError(`${reason}. Pass query parameters as name=value, for example fromDate=2026-11-01.`);
+    return usageError(`${reason}. Pass parameters as name=value, for example first=2026-11-01.`);
   }
-}
-
-const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
-
-function syncCommand(
-  name: "sync" | "schedule",
-  provider: string,
-  params: Map<string, string>,
-  pretty: boolean,
-): Result<Command> {
-  const instance = params.get("providerInstanceId");
-  const scheduling = name === "schedule";
-  if (scheduling) {
-    if (instance !== undefined && !identifier.test(instance)) return usageError("Invalid providerInstanceId for schedule");
-    params.delete("providerInstanceId");
-  }
-  const allowed = scheduling
-    ? ["enabled", "dataTypes", "cadenceMinutes", "lookbackDays"]
-    : ["providerInstanceId", "dataTypes", "from", "to", "pageSize"];
-  const payload: Record<string, string | number | boolean | string[]> = {};
-  for (const [key, value] of params) {
-    if (!allowed.includes(key) || !value.trim()) return usageError(`Expected ${allowed.join(", ")} for ${name}, each with a value`);
-    if (key === "dataTypes") {
-      const types = value.split(",").map(t => t.trim());
-      if (types.includes("")) return usageError("dataTypes needs a comma-separated list");
-      payload[key] = types;
-    } else if (key === "enabled") {
-      if (value !== "true" && value !== "false") return usageError("enabled must be true or false");
-      payload[key] = value === "true";
-    } else if (["pageSize", "cadenceMinutes", "lookbackDays"].includes(key)) {
-      if (!Number.isSafeInteger(Number(value)) || Number(value) < 1) return usageError(`${key} must be a positive whole number`);
-      payload[key] = Number(value);
-    } else {
-      payload[key] = value;
-    }
-  }
-  const body = JSON.stringify(payload);
-  if (scheduling) {
-    const request: Write | undefined = params.size ? { method: "PUT", body } : undefined;
-    return ok({ kind: "schedule", provider, instance, request, pretty });
-  }
-  const request: Write = { method: "POST", body, idempotencyKey: crypto.randomUUID() };
-  return ok({ kind: "write", request, path: `providers/${provider}/sync-jobs`, pretty });
-}
-
-function parseParams(pairs: string[]): Result<Array<readonly [string, string]>> {
-  const params: Array<readonly [string, string]> = [];
-  for (const pair of pairs) {
-    const separator = pair.indexOf("=");
-    if (separator <= 0) return usageError(`Expected a query parameter as name=value, got "${pair}"`);
-    params.push([pair.slice(0, separator), pair.slice(separator + 1)]);
-  }
-  return ok(params);
-}
-
-function parseCommand(argv: string[], env: Env): Result<Command> {
-  const flags = parseFlags(argv);
-  if (!flags.ok) return flags;
-  const { values, positionals } = flags.value;
+  const { values, positionals } = parsed;
   const [name, ...rest] = positionals;
-  if (values.help || name === undefined || name === "help") return ok({ kind: "help" });
+  if (values.help || name === undefined || name === "help") return ok("help");
+  const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
+  if (!command) return usageError(`Unknown command "${name}". See aqt-health --help.`);
+  const usage = `Use aqt-health ${name} ${command.usage}`.trimEnd();
 
-  if (name === "endpoints") {
-    if (rest.length > 1 || values.apply || values.all || values["max-items"] !== undefined) {
-      return usageError("endpoints takes at most one path, and no --all or --max-items");
-    }
-    return ok({ kind: "endpoints", path: rest[0], pretty: values.pretty });
+  const takesArgument = /^[<[][^=]*[>\]]/.test(command.usage);
+  const argument = takesArgument && rest[0] !== undefined && !/^\w+=/.test(rest[0]) ? rest.shift() : undefined;
+  if (command.usage.startsWith("<") && !argument) return usageError(usage);
+  const fields: Record<string, string> = {};
+  for (const pair of rest) {
+    const [, field, value] = /^(\w+)=(.*)$/s.exec(pair) ?? [];
+    if (field === undefined || value === undefined) return usageError(`${usage}. "${pair}" is not name=value.`);
+    if (Object.hasOwn(fields, field)) return usageError(`Pass ${field} once`);
+    fields[field] = value;
   }
-  const [arg, ...trailing] = rest;
-  const { pretty, all, apply } = values;
-  if (name === "import-health-connect") {
-    if (!arg || trailing.length || all || values["max-items"] !== undefined) {
-      return usageError("Use import-health-connect <backup.zip|export.db> [--apply]");
-    }
-    return ok({ kind: "import", file: arg, apply, pretty });
-  }
-  if (apply) return usageError("--apply only applies to import-health-connect");
-
-  let path: string;
-  let pairs = trailing;
-  const defaults: Record<string, string> = {};
-  switch (name) {
-    case "agent-key": {
-      const usage = "Use agent-key create <name>, agent-key list or agent-key revoke <id>";
-      if (all || values["max-items"] !== undefined) return usageError(usage);
-      path = "admin/agent-keys";
-      if (arg === "list" && !trailing.length) break;
-      const [value] = trailing;
-      if (trailing.length !== 1 || !value) return usageError(usage);
-      if (arg === "create") {
-        return ok({ kind: "write", path, request: { method: "POST", body: JSON.stringify({ name: value }) }, pretty });
-      }
-      if (arg === "revoke" && /^[1-9]\d*$/.test(value)) {
-        return ok({ kind: "write", path: `${path}/${value}`, request: { method: "DELETE" }, pretty });
-      }
-      return usageError(usage);
-    }
-    case "connect":
-      if ((arg !== "google-health" && arg !== "withings") || trailing.length || all || values["max-items"] !== undefined) {
-        return usageError("Use connect google-health or connect withings. Hevy uses AQT_HEALTH_HEVY_API_KEY on the server.");
-      }
-      return ok({ kind: "connect", provider: arg, pretty });
-    case "get":
-      if (!arg) return usageError("get needs a path, for example: aqt-health get steps/daily date=2026-11-01");
-      path = arg;
-      break;
-    case "day":
-    case "brief":
-      path = `health/${name}`;
-      if (name === "brief" && all) return usageError("brief returns one day and does not take --all");
-      if (arg?.includes("=")) pairs = rest;
-      defaults.date = arg && !arg.includes("=") ? arg : "today";
-      defaults.timezone = env.AQT_HEALTH_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (name === "day") defaults.includeSource = "true";
-      break;
-    case "workouts":
-      path = "workouts";
-      pairs = rest;
-      break;
-    case "lifts":
-    case "progress":
-      if (name === "progress" && all) return usageError("progress summarizes recent sessions. Use limit=... or narrow the date range.");
-      path = name === "progress" ? "workouts/progress" : "workouts/exercises";
-      if (arg?.includes("=")) pairs = rest;
-      else if (arg) defaults.exercise = arg;
-      defaults.includeSource = "true";
-      break;
-    case "data-points":
-      path = arg ? "data-points" : "data-points/catalog";
-      if (arg?.includes("=")) pairs = rest;
-      else if (arg) defaults.dataType = arg;
-      break;
-    case "status":
-      if (trailing.length || (arg && !identifier.test(arg))) return usageError("Use status [provider]");
-      path = arg ? `providers/${arg}/status` : "providers/status";
-      break;
-    case "sync-job":
-      if (!arg || !identifier.test(arg) || trailing.length > 1 || !identifier.test(trailing[0] ?? "latest")) {
-        return usageError("Use sync-job <provider> [jobId]");
-      }
-      path = `providers/${arg}/sync-jobs/${trailing[0] ?? "latest"}`;
-      pairs = [];
-      break;
-    case "schedule":
-    case "sync": {
-      if (!arg || !identifier.test(arg) || all || values["max-items"] !== undefined) {
-        return usageError(`Use ${name} <provider> [name=value]...`);
-      }
-      const params = parseParams(trailing);
-      if (!params.ok) return params;
-      const fields = new Map(params.value);
-      if (fields.size !== trailing.length) return usageError("Pass each parameter once");
-      return syncCommand(name, arg, fields, pretty);
-    }
-    default:
-      return usageError(`Unknown command "${name}". See aqt-health --help.`);
-  }
-  const parsed = parseParams(pairs);
-  if (!parsed.ok) return parsed;
-  const params = parsed.value;
-
-  const maxItemsText = values["max-items"];
-  if (maxItemsText !== undefined && !values.all) return usageError("--max-items only applies with --all");
-  const maxItems = maxItemsText === undefined ? DEFAULT_MAX_ITEMS : Number(maxItemsText);
+  if (values.apply && name !== "import-health-connect") return usageError("--apply only applies to import-health-connect");
+  if (values["max-items"] !== undefined && !values.all) return usageError("--max-items only applies with --all");
+  const maxItems = Number(values["max-items"] ?? DEFAULT_MAX_ITEMS);
   if (!Number.isSafeInteger(maxItems) || maxItems < 1) return usageError("--max-items must be a positive whole number");
-
-  const fields = new Map(params);
-  if (name === "workouts" || (name === "data-points" && arg)) {
-    defaults.includeSource = "true";
-    const latest = params.find(([key]) => key === "latest")?.[1];
-    if (latest?.toLowerCase() !== "true") {
-      defaults.order = "desc";
-      if (!all) defaults.limit = "10";
-    }
-  }
-  for (const [key, value] of Object.entries(defaults)) if (!fields.has(key)) params.push([key, value]);
-  return ok({ kind: "get", path, params, all, maxItems, pretty });
+  return ok({ command, argument, fields, flags: { all: values.all, maxItems, apply: values.apply }, pretty: values.pretty });
 }
 
 function readConfig(env: Env): Result<Config> {
@@ -299,36 +223,15 @@ function readConfig(env: Env): Result<Config> {
   return ok({ baseUrl, basePath: baseUrl.pathname.replace(/\/$/, ""), apiKey });
 }
 
-/** Ktor decodes each path segment before it matches a route, so %6Fauth reaches the OAuth routes too. */
-function isOAuthPath(path: string) {
-  return path.split("/").some((segment) => {
-    try {
-      return decodeURIComponent(segment) === "oauth";
-    } catch {
-      return false;
-    }
-  });
-}
-function apiUrl(config: Config, pathname: string): Result<URL> {
-  const url = new URL(config.baseUrl.origin);
-  url.pathname = config.basePath + pathname;
-  if (url.origin !== config.baseUrl.origin) return usageError(`Refusing to send the API key to ${url.origin}`);
-  return ok(url);
-}
-
 /** Checks the path the request will really use: the URL parser resolves .. and turns backslashes into slashes. */
-function resolve(config: Config, path: string): Result<{ url: URL; apiPath: string }> {
-  if (/[?#]/.test(path)) return usageError(`Pass query parameters as name=value after the path, not inside "${path}"`);
-  const relative = path.replace(/^[\\/]+/, "");
-  const target = apiUrl(config, relative.startsWith("api/") ? `/${relative}` : `/api/v2/${relative}`);
-  if (!target.ok) return target;
-  const url = target.value;
-  if (!url.pathname.startsWith(`${config.basePath}/api/`)) {
-    return usageError(`${path} resolves to ${url.pathname}, which is outside ${config.basePath}/api/`);
+function resolve(config: Config, path: string): Result<URL> {
+  if (/[?#]/.test(path)) return usageError(`Pass parameters as name=value after the path, not inside "${path}"`);
+  const url = new URL(config.baseUrl.origin);
+  url.pathname = `${config.basePath}/${path.replace(/^[\\/]+/, "")}`;
+  if (url.origin !== config.baseUrl.origin || !url.pathname.startsWith(`${config.basePath}/`)) {
+    return usageError(`${path} is outside of ${config.baseUrl.href}`);
   }
-  const apiPath = url.pathname.slice(config.basePath.length);
-  if (isOAuthPath(apiPath)) return usageError("Use connect to start OAuth. The get command only reads data.");
-  return ok({ url, apiPath });
+  return ok(url);
 }
 
 function parseJson(text: string): unknown {
@@ -358,20 +261,20 @@ async function fetchReconnecting(url: URL, init: RequestInit, retriesLeft = RECO
   }
 }
 
-async function requestJson(config: Config, url: URL, write?: Write): Promise<Result<unknown>> {
+async function requestJson(config: Config, url: URL, method: Method = "GET", body?: string): Promise<Result<unknown>> {
   const networkError = (error: unknown) =>
-    requestError("network_error", `Could not read ${url.pathname} from ${url.origin}: ${String(error)}`);
+    requestError("network_error", `Could not reach ${url.pathname} on ${url.origin}: ${String(error)}`);
   let response: Response;
   try {
     response = await fetchReconnecting(url, {
-      ...(write && { method: write.method, body: write.body }),
+      method,
+      ...(body !== undefined && { body }),
       headers: {
         authorization: `Bearer ${config.apiKey}`,
         accept: "application/json",
-        ...(write?.body !== undefined && { "content-type": "application/json" }),
-        ...(write?.idempotencyKey && { "idempotency-key": write.idempotencyKey }),
+        ...(body !== undefined && { "content-type": "application/json" }),
       },
-      // A followed redirect would resend the API key to a path the OAuth check never saw.
+      // A followed redirect could carry the API key somewhere else.
       redirect: "manual",
     });
   } catch (error) {
@@ -388,62 +291,91 @@ async function requestJson(config: Config, url: URL, write?: Write): Promise<Res
   } catch (error) {
     return networkError(error);
   }
-  const body = parseJson(text);
+  if (response.status === 204) return ok({ done: true });
+  const json = parseJson(text);
   if (!response.ok) {
-    const apiError = ApiError(body);
-    return {
-      ok: false,
-      failure: {
-        exitCode: 1,
-        body: apiError instanceof type.errors ? { error: { code: `http_${response.status}`, message: text || response.statusText } } : apiError,
-      },
-    };
+    const apiError = ApiError(json);
+    const isApiError = !(apiError instanceof type.errors);
+    const fallback = { error: { code: `http_${response.status}`, message: text || response.statusText } };
+    return { ok: false, failure: { exitCode: 1, body: isApiError ? apiError : fallback } };
   }
-  if (body === undefined) return requestError("invalid_response", `${url.pathname} did not return JSON`);
-  return ok(body);
+  if (json === undefined) return requestError("invalid_response", `${url.pathname} did not return JSON`);
+  return ok(json);
 }
 
 const ApiError = type({ error: { code: "string", message: "string" } });
-const Page = type({ items: "unknown[]", meta: { "nextCursor?": "string" } });
+const Page = type({ items: "unknown[]", "next?": "number" });
 
-async function readAllPages(config: Config, url: URL, maxItems: number): Promise<Result<unknown>> {
+async function read(config: Config, path: string, fields: Fields, { all, maxItems }: Flags): Promise<Result<unknown>> {
+  const target = resolve(config, path);
+  if (!target.ok) return target;
+  const url = target.value;
+  for (const [name, value] of Object.entries(fields)) url.searchParams.set(name, value);
+  if (!all) return requestJson(config, url);
+
   const items: unknown[] = [];
-  const cursors = new Set(url.searchParams.getAll("cursor"));
   for (;;) {
     const response = await requestJson(config, url);
     if (!response.ok) return response;
     const page = Page(response.value);
     if (page instanceof type.errors) {
-      return requestError("not_paged", `${url.pathname} does not return pages of items, so --all does not apply`);
+      return requestError("not_a_list", `${url.pathname} does not return a list, so --all does not apply`);
     }
     items.push(...page.items);
-    const next = page.meta.nextCursor;
-    if (next !== undefined && cursors.has(next)) {
-      return requestError("repeated_cursor", `${url.pathname} returned the cursor ${next} twice`);
+    if (page.next === undefined || items.length >= maxItems) return ok({ ...page, items });
+    if (page.next <= Number(url.searchParams.get("offset") ?? 0)) {
+      return requestError("invalid_response", `${url.pathname} returned a next page that is not further on`);
     }
-    if (next === undefined || items.length >= maxItems) {
-      return ok({ ...page, items, meta: { ...page.meta, count: items.length } });
-    }
-    cursors.add(next);
-    url.searchParams.set("cursor", next);
+    url.searchParams.set("offset", String(page.next));
   }
 }
 
-async function read(config: Config, command: GetCommand): Promise<Result<unknown>> {
-  const target = resolve(config, command.path);
-  if (!target.ok) return target;
-  const { url } = target.value;
-  for (const [name, value] of command.params) url.searchParams.append(name, value);
-  return command.all ? readAllPages(config, url, command.maxItems) : requestJson(config, url);
+async function send(config: Config, method: Method, path: string, body?: object): Promise<Result<unknown>> {
+  const target = resolve(config, path);
+  return target.ok ? requestJson(config, target.value, method, body && JSON.stringify(body)) : target;
 }
 
-const Parameter = type({
-  name: "string",
-  in: "string",
-  "required?": "boolean",
-  "description?": "string",
-  "schema?": "object",
-});
+const Sources = type({ items: type({ id: "number", provider: "string", account: "string" }).array() });
+
+/** Finds the source that an ID or the name of a provider means. */
+async function withSource(
+  config: Config,
+  name: string | undefined,
+  use: (id: number) => Promise<Result<unknown>>,
+): Promise<Result<unknown>> {
+  if (name && /^\d+$/.test(name)) return use(Number(name));
+  const response = await read(config, "sources", {}, { all: false, maxItems: 1, apply: false });
+  if (!response.ok) return response;
+  const sources = Sources(response.value);
+  if (sources instanceof type.errors) return requestError("invalid_response", "The server did not return its sources");
+  const [source, ...others] = sources.items.filter(({ provider }) => provider === name);
+  if (!source) return usageError(`There is no source "${name}". See aqt-health sources.`);
+  if (others.length) {
+    const ids = [source, ...others].map(({ id, account }) => `${id} (${account})`).join(", ");
+    return usageError(`${name} has several accounts. Use one of the IDs ${ids}.`);
+  }
+  return use(source.id);
+}
+
+const list = (text: string) => text.split(",").map((item) => item.trim()).filter(Boolean);
+
+function sourceUpdate({ syncEnabled, cadenceMinutes, lookbackDays, enable, disable, ...unknown }: Fields): Result<object> {
+  const [field] = Object.keys(unknown);
+  if (field) return usageError(`configure does not take ${field}`);
+  if (syncEnabled !== undefined && !["true", "false"].includes(syncEnabled)) return usageError("syncEnabled must be true or false");
+  const streams = Object.fromEntries([
+    ...list(enable ?? "").map((stream) => [stream, true] as const),
+    ...list(disable ?? "").map((stream) => [stream, false] as const),
+  ]);
+  return ok({
+    ...(syncEnabled !== undefined && { syncEnabled: syncEnabled === "true" }),
+    ...(cadenceMinutes !== undefined && { cadenceMinutes: Number(cadenceMinutes) }),
+    ...(lookbackDays !== undefined && { lookbackDays: Number(lookbackDays) }),
+    streams,
+  });
+}
+
+const Parameter = type({ name: "string", in: "string", "required?": "boolean", "description?": "string", "schema?": "object" });
 const Operation = type({ "summary?": "string", "description?": "string", "parameters?": Parameter.array() });
 const OpenApi = type({ paths: { "[string]": { "get?": Operation } } });
 
@@ -451,147 +383,71 @@ const templatePattern = (template: string) =>
   new RegExp(`^${template.split(/\{[^}]+\}/).map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`);
 
 async function describeEndpoints(config: Config, path: string | undefined): Promise<Result<unknown>> {
-  const specUrl = apiUrl(config, "/openapi");
-  if (!specUrl.ok) return specUrl;
-  const spec = await requestJson(config, specUrl.value);
+  const spec = await send(config, "GET", "openapi");
   if (!spec.ok) return spec;
-  const doc = OpenApi(spec.value);
-  if (doc instanceof type.errors) return requestError("invalid_openapi", `The API's OpenAPI document is not readable: ${doc.summary}`);
-  const reads = Object.entries(doc.paths).flatMap(([template, item]) =>
-    item.get !== undefined && !isOAuthPath(template) ? [{ template, operation: item.get }] : [],
-  );
-
+  const document = OpenApi(spec.value);
+  if (document instanceof type.errors) {
+    return requestError("invalid_openapi", `The API's OpenAPI document is not readable: ${document.summary}`);
+  }
+  const endpoints = Object.entries(document.paths).flatMap(([template, { get }]) => (get ? [{ path: template, ...get }] : []));
   if (path === undefined) {
     return ok({
-      endpoints: reads.map(({ template, operation }) => ({
-        path: template,
-        summary: operation.summary,
-        parameters: (operation.parameters ?? []).map((parameter) => parameter.name),
+      endpoints: endpoints.map(({ path, summary, parameters = [] }) => ({
+        path,
+        summary,
+        parameters: parameters.map(({ name }) => name),
       })),
     });
   }
-
-  const wanted = resolve(config, path);
-  if (!wanted.ok) return wanted;
-  const wantedPath = wanted.value.apiPath;
+  const wanted = `/${path.replace(/^\/+/, "")}`;
   const match =
-    reads.find(({ template }) => template === wantedPath) ??
-    reads.find(({ template }) => templatePattern(template).test(wantedPath));
-  if (match === undefined) return usageError(`No read endpoint matches ${wantedPath}. Run aqt-health endpoints to list them.`);
-  return ok({
-    path: match.template,
-    summary: match.operation.summary,
-    description: match.operation.description,
-    parameters: (match.operation.parameters ?? []).map(({ name, in: location, required, description, schema }) => ({
-      name,
-      in: location,
-      required: required ?? false,
-      description,
-      schema,
-    })),
-  });
+    endpoints.find((endpoint) => endpoint.path === wanted) ??
+    endpoints.find((endpoint) => templatePattern(endpoint.path).test(wanted));
+  return match ? ok(match) : usageError(`No read endpoint matches ${wanted}. Run aqt-health endpoints to list them.`);
 }
 
-function report(io: Io, failure: Failure): number {
-  io.err(`${JSON.stringify(failure.body)}\n`);
-  return failure.exitCode;
-}
-
-const IngestionSummary = type({ duplicateBatch: "boolean", ingestionRecordsStored: "number" });
-const Accounts = type({ accounts: type({ providerInstanceId: "string", status: "string" }).array() });
-
-async function schedule(config: Config, command: Extract<Command, { kind: "schedule" }>): Promise<Result<unknown>> {
-  const path = `providers/${command.provider}/accounts`;
-  let id = command.instance ?? (command.provider === "hevy" ? "hevy-me" : undefined);
-  if (!id) {
-    const list = resolve(config, path);
-    if (!list.ok) return list;
-    const response = await requestJson(config, list.value.url);
-    if (!response.ok) return response;
-    const result = Accounts(response.value);
-    if (result instanceof type.errors) return requestError("invalid_response", "The server did not return provider accounts");
-    const connected = result.accounts.filter(a => a.status === "connected");
-    if (connected.length !== 1) {
-      return usageError(`Found ${connected.length} connected accounts. Check status ${command.provider} and pass providerInstanceId=...`);
-    }
-    id = connected[0]?.providerInstanceId;
-  }
-  if (!id || !identifier.test(id)) return requestError("invalid_response", "Invalid provider account ID");
-  const target = resolve(config, `${path}/${id}/scheduled-sync`);
-  if (!target.ok) return target;
-  return requestJson(config, target.value.url, command.request);
-}
+const Pushed = type({ added: "number", removed: "number", rejected: type({ "key?": "string", reason: "string" }).array() });
 
 async function importHealthConnect(file: string, config?: Config): Promise<Result<unknown>> {
   const counts: Record<string, number> = {};
-  const importId = crypto.randomUUID();
-  let batches = 0;
-  let stored = 0;
-  let duplicateBatches = 0;
-  const target = config && resolve(config, "ingestion/batches");
-  if (target && !target.ok) return target;
+  const total = { added: 0, removed: 0, rejected: [] as unknown[] };
   try {
-    for await (const { dataType, records, sourceCount, providerInstanceId } of healthConnectBatches(file)) {
-      counts[dataType] = (counts[dataType] ?? 0) + sourceCount;
-      if (!config || !target) continue;
-      const payload = records.join(",");
-      const header = {
-        provider: "health_connect",
-        providerInstanceId,
-        batchExternalId: `health-connect:${importId}:${batches}`,
-        ingestedAt: new Date().toISOString(),
-        sourcePayload: { format: "health_connect_export.db", dataType },
-      };
-      const body = `${JSON.stringify(header).slice(0, -1)},"records":[${payload}]}`;
-      const response = await requestJson(config, target.value.url, { method: "POST", body });
+    for await (const { dataType, account, records } of healthConnectBatches(file)) {
+      counts[dataType] = (counts[dataType] ?? 0) + records.length;
+      if (!config) continue;
+      const target = resolve(config, "records");
+      if (!target.ok) return target;
+      const body = `{"source":"health_connect","account":${JSON.stringify(account)},"records":[${records.join(",")}]}`;
+      const response = await requestJson(config, target.value, "POST", body);
       if (!response.ok) return response;
-      const result = IngestionSummary(response.value);
-      if (result instanceof type.errors) return requestError("invalid_response", "The server did not return an ingestion summary");
-      batches++;
-      if (result.duplicateBatch) duplicateBatches++;
-      stored += result.ingestionRecordsStored;
+      const pushed = Pushed(response.value);
+      if (pushed instanceof type.errors) return requestError("invalid_response", "The server did not say what it stored");
+      total.added += pushed.added;
+      total.removed += pushed.removed;
+      total.rejected.push(...pushed.rejected);
     }
-    return ok(config ? { counts, batches, stored, duplicateBatches } : { preview: true, counts });
+    return ok(config ? { counts, ...total } : { preview: true, counts });
   } catch (error) {
-    return requestError("import_failed", `Could not import Health Connect after ${batches} batches. ${String(error)}`);
-  }
-}
-
-async function execute(command: Exclude<Command, { kind: "help" }>, env: Env): Promise<Result<unknown>> {
-  if (command.kind === "import" && !command.apply) return importHealthConnect(command.file);
-  const config = readConfig(env);
-  if (!config.ok) return config;
-  switch (command.kind) {
-    case "connect": {
-      const target = apiUrl(config.value, `/api/v2/providers/${command.provider}/oauth/start`);
-      if (!target.ok) return target;
-      return requestJson(config.value, target.value);
-    }
-    case "schedule":
-      return schedule(config.value, command);
-    case "endpoints":
-      return describeEndpoints(config.value, command.path);
-    case "get":
-      return read(config.value, command);
-    case "write": {
-      const target = resolve(config.value, command.path);
-      if (!target.ok) return target;
-      return requestJson(config.value, target.value.url, command.request);
-    }
-    case "import":
-      return importHealthConnect(command.file, config.value);
+    return requestError("import_failed", `Could not import Health Connect: ${String(error)}`);
   }
 }
 
 export async function run(argv: string[], env: Env, io: Io): Promise<number> {
-  const command = parseCommand(argv, env);
-  if (!command.ok) return report(io, command.failure);
-  if (command.value.kind === "help") {
+  const report = (failure: Failure) => {
+    io.err(`${JSON.stringify(failure.body)}\n`);
+    return failure.exitCode;
+  };
+  const parsed = parseCommand(argv);
+  if (!parsed.ok) return report(parsed.failure);
+  if (parsed.value === "help") {
     io.out(HELP);
     return 0;
   }
-  const result = await execute(command.value, env);
-  if (!result.ok) return report(io, result.failure);
-  io.out(`${JSON.stringify(result.value, null, command.value.pretty ? 2 : undefined)}\n`);
+  const { command, argument, fields, flags, pretty } = parsed.value;
+  const config = readConfig(command.isLocal?.(flags) ? { ...env, AQT_HEALTH_API_KEY: "none" } : env);
+  if (!config.ok) return report(config.failure);
+  const result = await command.run({ config: config.value, argument, fields, flags });
+  if (!result.ok) return report(result.failure);
+  io.out(`${JSON.stringify(result.value, null, pretty ? 2 : undefined)}\n`);
   return 0;
 }
