@@ -1,2 +1,41 @@
 [tools]
 rust = "1.100.1"
+bun = "1.4.3"
+
+[env]
+DATABASE_URL = "{{ env.DATABASE_URL | default(value='postgres://aqt_health:aqt_health@localhost:5432/aqt_health') }}"
+
+[tasks.database]
+description = "Start PostgreSQL"
+run = "docker compose up --detach --wait postgres"
+
+[tasks.dev]
+description = "Run the server with invented data at http://localhost:8080/docs"
+depends = ["database"]
+env = { AQT_HEALTH_OWNER_KEY = "local-dev-key", AQT_HEALTH_DEMO = "true" }
+run = "cargo run -- serve"
+
+[tasks.check]
+description = "Check formatting and types, and run all tests"
+depends = ["database"]
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "cd cli && bun install --frozen-lockfile && bun run typecheck && bun test",
+]
+
+[tasks.generate]
+description = "Write .sqlx and openapi.json again after changing a query, the schema or the API"
+depends = ["database"]
+env = { DATABASE_URL = "postgres://aqt_health:aqt_health@localhost:5432/aqt_health_schema" }
+run = [
+  "cargo sqlx --version || cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features rustls,postgres",
+  "cargo sqlx database reset -y --source crates/storage/migrations",
+  "cargo sqlx prepare --workspace",
+  "cargo run --quiet -- openapi > openapi.json",
+]
+
+[tasks.smoke]
+description = "Build the image and use it through the CLI"
+run = ["docker compose build app", "scripts/smoke.sh"]
