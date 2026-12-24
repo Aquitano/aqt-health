@@ -1,2 +1,21 @@
 [tools]
 java = "temurin-25"
+
+[tasks.check]
+description = "Run the checks whose inputs changed since they last passed"
+depends = ["check:server", "check:cli"]
+
+[tasks."check:server"]
+run = "./gradlew check"
+run_windows = ".\\gradlew.bat check"
+
+[tasks."check:cli"]
+dir = "cli"
+sources = ["**/*", "!node_modules/**", "!dist/**", "../mise.toml", "../.github/workflows/*.yml"]
+outputs = { auto = true }
+run = ["bun install --frozen-lockfile", "bun run typecheck", "bun test"]
+
+[tasks."check:all"]
+description = "Run every check, whatever changed"
+run = ["./gradlew check --rerun-tasks", "mise run --force check:cli"]
+run_windows = [".\\gradlew.bat check --rerun-tasks", "mise run --force check:cli"]

@@ -6,27 +6,77 @@ on:
     branches:
       - main
 
+# A newer push cancels the older run of the same pull request. Runs on main have a group of their own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    name: Gradle tests
+    name: Gradle ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lint and unit tests
+            tasks: check -x integrationTest
+          - name: PostgreSQL tests
+            tasks: integrationTest
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Pull the test database image in the background
+        if: matrix.tasks == 'integrationTest'
+        run: docker pull --quiet postgres:17-alpine > /dev/null 2>&1 &
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "25"
-          cache: gradle
+
+      # Only the lint job on main saves the Gradle home. It downloads everything the PostgreSQL job
+      # needs plus ktlint, so every job can restore the same one.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name != 'push' || matrix.tasks == 'integrationTest' }}
+
+      # With main's outputs in place, Gradle recompiles only the changed files and skips tasks whose
+      # inputs did not change. The configuration cache stays out: it skips the check that every jar is
+      # there, and this cache and the Gradle home are restored independently.
+      - name: Restore the build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .gradle/*
+            !.gradle/configuration-cache
+            build
+          key: build-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: build-${{ matrix.name }}-
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Run tests
-        run: ./gradlew check --continue
+      # Main reruns every task and takes no result from a cache.
+      - name: Run checks
+        run: ./gradlew ${{ matrix.tasks }} --continue ${{ github.event_name == 'push' && '--rerun-tasks' || '' }}
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+
+      - name: Save the build of main
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .gradle/*
+            !.gradle/configuration-cache
+            build
+          key: build-${{ matrix.name }}-${{ github.sha }}
 
   cli:
     name: CLI tests

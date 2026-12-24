@@ -87,8 +87,29 @@ tasks.shadowJar {
     mergeServiceFiles()
 }
 
+tasks.withType<Test>().configureEach {
+    jvmArgs("-XX:TieredStopAtLevel=1")
+    // Gradle skips a test task whose inputs did not change. Classes, resources and dependencies are
+    // tracked already. A change to the build or CI setup has to run everything too.
+    inputs
+        .files(
+            fileTree(".github/workflows"),
+            fileTree("gradle"),
+            "build.gradle.kts",
+            "settings.gradle.kts",
+            "gradle.properties",
+            "mise.toml",
+        ).withPropertyName("buildSetup")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 tasks.test {
     description = "Runs fast unit tests that do not require PostgreSQL."
+    // ArchitectureTest reads the sources from disk.
+    inputs
+        .dir("src/main/kotlin")
+        .withPropertyName("productionSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     useJUnit {
         excludeCategories("me.aquitano.health.test.PostgresIntegration")
     }
@@ -103,6 +124,11 @@ tasks.register<Test>("integrationTest") {
             .output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     shouldRunAfter(tasks.test)
+    maxParallelForks = Runtime.getRuntime().availableProcessors().coerceAtMost(4)
+    listOf("JDBC_URL", "DB_USER", "DB_PASSWORD").forEach {
+        val name = "AQT_HEALTH_TEST_$it"
+        inputs.property(name, providers.environmentVariable(name)).optional(true)
+    }
     useJUnit {
         includeCategories("me.aquitano.health.test.PostgresIntegration")
     }

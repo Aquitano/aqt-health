@@ -3,6 +3,10 @@ package me.aquitano.health.test
 import me.aquitano.health.infrastructure.config.DatabaseConfig
 import me.aquitano.health.infrastructure.database.FlywayMigrator
 import org.testcontainers.postgresql.PostgreSQLContainer
+import java.nio.channels.FileChannel
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.WRITE
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -23,12 +27,24 @@ object PostgresTestDatabase {
         Collections.synchronizedList(mutableListOf<ExternalSchema>())
 
     private val container: PostgreSQLContainer by lazy {
-        PostgreSQLContainer("postgres:17-alpine").apply {
-            withDatabaseName("postgres")
-            withUsername("aqt_health")
-            withPassword("aqt_health")
-            start()
+        oneWindowsWorkerAtATime {
+            check(dockerIsAvailable()) { "Docker is not running" }
+            PostgreSQLContainer("postgres:17-alpine").apply {
+                withDatabaseName("postgres")
+                withUsername("aqt_health")
+                withPassword("aqt_health")
+                start()
+            }
         }
+    }
+
+    // Docker's named pipe on Windows looks missing while another process connects to it, and
+    // Testcontainers gives up after one look. Gradle's test workers share this temp directory.
+    private fun <T> oneWindowsWorkerAtATime(block: () -> T): T {
+        if (!System.getProperty("os.name").startsWith("Windows")) return block()
+        return FileChannel
+            .open(Path.of(System.getProperty("java.io.tmpdir"), "docker.lock"), CREATE, WRITE)
+            .use { channel -> channel.lock().use { block() } }
     }
 
     // Migrating every fixture database dominated integration test time, so Testcontainers fixtures
@@ -56,10 +72,6 @@ object PostgresTestDatabase {
             password = configuredPassword,
             required = configuredJdbcUrl != null,
         )?.let { return it }
-
-        if (!dockerIsAvailable()) {
-            throw IllegalStateException(MISSING_DATABASE_MESSAGE)
-        }
 
         val databaseName = "aqt_health_test_${UUID.randomUUID().toString().replace("-", "")}"
         try {

@@ -468,8 +468,10 @@ Ingestion records keep their own field names, because the log stores records in 
 ```bash
 ./gradlew test             # unit tests, no database
 ./gradlew integrationTest  # PostgreSQL tests
-./gradlew check            # both
+./gradlew check            # both, plus lint
 ```
+
+Gradle skips tests whose inputs did not change. Add `--rerun-tasks` to run them anyway.
 
 Integration tests use Testcontainers, so Docker must be running. Without Docker, point them at an existing database and each test gets its own schema:
 
