@@ -1,5 +1,5 @@
-# Build stage
-FROM eclipse-temurin:25-jdk-alpine AS builder
+# CI caches this stage on its own, because everything after it changes with every commit.
+FROM eclipse-temurin:25-jdk-alpine AS dependencies
 
 WORKDIR /app
 
@@ -8,8 +8,10 @@ COPY gradle/ gradle/
 
 RUN chmod +x ./gradlew
 
-# Optional: warm Gradle dependency cache
-RUN ./gradlew dependencies --no-daemon || true
+# Without sources this only downloads Gradle and the jars the build needs.
+RUN ./gradlew shadowJar --no-daemon
+
+FROM dependencies AS builder
 
 COPY src/ src/
 
@@ -41,7 +43,8 @@ export AQT_HEALTH_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/aqt_health
 export AQT_HEALTH_BOOTSTRAP_API_KEY=aot-training
 export AQT_HEALTH_LOG_FORMAT=json
 start_app() {
-  java "$@" -jar app.jar &
+  # Nothing is left to drain here, so skip the ten seconds a production stop waits.
+  java "$@" -jar app.jar -P:ktor.deployment.shutdownGracePeriod=0 &
   pid=$!
   tries=600
   until curl -fsS -o /dev/null http://127.0.0.1:8080/api/v2/admin/health 2>/dev/null; do
