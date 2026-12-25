@@ -70,7 +70,8 @@ For any stretch of time one source counts, whatever situation each of them names
 - of samples within the same 30 seconds, those of the best source. A body measurement also loses to an equal one
   of a better source that is off by a multiple of 15 minutes up to 14 hours, which is a time zone mistake;
 - an interval loses when an interval of a better source overlaps it, whether or not that one counts itself. Within
-  one source the shorter counts, then the denser, then the earlier. Food, drink and zone minutes are the
+  one source the shorter counts, then the denser, then the earlier, and a longer one keeps what they leave
+  unexplained: 3,000 steps in an hour and 5 in one of its minutes are 3,000. Food, drink and zone minutes are the
   exception: at the same time they are different things, and those of one source add up;
 - of daily values and day totals, those of the best source that has any;
 - of overlapping nights and workouts, that of the best source.
@@ -110,6 +111,7 @@ their questions with one shape.
 
 - An answer that is silently incomplete removes what it leaves out until the next fetch.
 - The offsets a provider sends with a time are kept in documents and batches, not with samples.
-- The old database moves over by copying stored pages into `batches` where a window was a whole day, converting
-  pushed records once, and fetching the rest again. Daily totals have to be compared before switching.
-- The CLI moves with this change. The Android app has to follow.
+- The old database does not move over. The new server fetches the history from the providers again, and the phone
+  sends everything Health Connect has. Daily totals have to be compared before switching. `deploy/kotlin` has the
+  steps.
+- The CLI and the Android app move with this change.

@@ -9,7 +9,7 @@ use crate::number::round_half_up;
 use crate::time::{Timestamp, seconds_between};
 
 /// Raise it when a rule here changes its results, and the server derives every bucket again.
-pub const VERSION: i32 = 1;
+pub const VERSION: i32 = 2;
 
 /// The length of a bucket. Every time zone is offset by a multiple of it, so local hours and days are sums of
 /// whole buckets.
@@ -119,32 +119,95 @@ impl Echoes {
     }
 }
 
-/// The intervals of one metric that count. One loses to any preferred one that it overlaps, even if that one
-/// loses to a third. So the outcome for an interval depends only on those that overlap it.
+/// The intervals of one metric that count. One loses to any of a better source that it overlaps, even if that
+/// one loses to a third. Within a source, the value of an interval stands for its whole time, so it keeps what the
+/// preferred ones inside it leave unexplained. Either way the outcome depends only on those that overlap it.
 pub fn intervals_that_count(metric: &Metric, mut intervals: Vec<Interval>) -> Vec<Interval> {
     intervals.sort_by_key(|interval| (interval.start, interval.end, interval.series));
     let mut loses = vec![false; intervals.len()];
+    // For each interval the preferred ones of its source that overlap it, by their start.
+    let mut preferred: Vec<Vec<Interval>> = vec![Vec::new(); intervals.len()];
     let mut open: Vec<usize> = Vec::new();
     for (index, interval) in intervals.iter().enumerate() {
         open.retain(|other| intervals[*other].end > interval.start);
-        for other in &open {
-            if metric.adds_up_at_once && intervals[*other].rank == interval.rank {
-                continue;
+        for &other in &open {
+            let earlier = &intervals[other];
+            if earlier.rank != interval.rank {
+                loses[if interval.rank < earlier.rank { other } else { index }] = true;
+            } else if metric.adds_up_at_once {
+                // Different things, which all count.
+            } else if preference(interval) < preference(earlier) {
+                preferred[other].push(*interval);
+            } else {
+                preferred[index].push(*earlier);
             }
-            let worse = if preference(interval) < preference(&intervals[*other]) { *other } else { index };
-            loses[worse] = true;
         }
         open.push(index);
     }
-    let mut loses = loses.into_iter();
-    intervals.retain(|_| !loses.next().unwrap_or_default());
-    intervals
+    let mut counting = Vec::with_capacity(intervals.len());
+    for ((interval, preferred), loses) in intervals.into_iter().zip(preferred).zip(loses) {
+        if loses {
+            continue;
+        }
+        if preferred.is_empty() {
+            counting.push(interval);
+        } else {
+            unexplained(metric, &interval, &preferred, &mut counting);
+        }
+    }
+    counting
 }
 
-/// Lower wins: the better source, then the shorter interval, the denser and the earlier.
-fn preference(interval: &Interval) -> impl PartialOrd {
+/// Lower wins among intervals of one source: the shorter, then the denser and the earlier.
+fn preference(interval: &Interval) -> impl PartialOrd + use<> {
     let seconds = seconds_between(interval.start, interval.end);
-    (interval.rank, seconds, -interval.value / seconds, interval.start, interval.series)
+    (seconds, -interval.value / seconds, interval.start, interval.series)
+}
+
+/// Spreads what an interval has beyond the preferred ones over the time that none of them covers.
+fn unexplained(metric: &Metric, interval: &Interval, preferred: &[Interval], counting: &mut Vec<Interval>) {
+    let Interval { start, end, .. } = *interval;
+    let mut cuts: Vec<Timestamp> =
+        preferred.iter().flat_map(|other| [other.start.max(start), other.end.min(end)]).collect();
+    cuts.extend([start, end]);
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let mut upcoming = preferred.iter().peekable();
+    let mut open: Vec<&Interval> = Vec::new();
+    let mut free: Vec<(Timestamp, Timestamp)> = Vec::new();
+    let mut left = interval.value;
+    for cut in cuts.windows(2) {
+        let (from, to) = (cut[0], cut[1]);
+        while let Some(other) = upcoming.next_if(|other| other.start <= from) {
+            open.push(other);
+        }
+        open.retain(|other| other.end > from);
+        match open.iter().copied().reduce(|a, b| if preference(b) < preference(a) { b } else { a }) {
+            Some(best) => {
+                left -= best.value * seconds_between(from, to) / seconds_between(best.start, best.end);
+            }
+            None => free.push((from, to)),
+        }
+    }
+    if metric.is_count() {
+        left = round_half_up(left) as f64;
+    }
+    if left <= 0.0 {
+        return;
+    }
+    let seconds: f64 = free.iter().map(|(from, to)| seconds_between(*from, *to)).sum();
+    let (mut passed, mut given) = (0.0, 0.0);
+    for (from, to) in free {
+        passed += seconds_between(from, to);
+        let until = left * passed / seconds;
+        // Rounding the running total keeps counts whole and their sum exact.
+        let until = if metric.is_count() { round_half_up(until) as f64 } else { until };
+        if until > given {
+            counting.push(Interval { start: from, end: to, value: until - given, ..*interval });
+        }
+        given = until;
+    }
 }
 
 /// Sums up what counts per series and quarter hour.
@@ -293,12 +356,43 @@ mod tests {
         assert_eq!(intervals_that_count(Metric::named(STEPS), vec![later, phone, watch]), [watch, later]);
     }
 
+    /// What counts of steps from one source, as start, end and value.
+    fn steps(intervals: &[(&str, &str, f64)]) -> Vec<(String, String, f64)> {
+        let intervals = intervals.iter().map(|(start, end, value)| interval(0, start, end, *value)).collect();
+        let time = |at: Timestamp| at.format("%H:%M").to_string();
+        let mut counting: Vec<_> = intervals_that_count(Metric::named(STEPS), intervals)
+            .iter()
+            .map(|counts| (time(counts.start), time(counts.end), counts.value))
+            .collect();
+        counting.sort_by(|a, b| a.0.cmp(&b.0));
+        counting
+    }
+
     #[test]
-    fn within_a_source_the_shorter_and_then_the_denser_interval_counts() {
-        let long = interval(0, "10:00:00", "10:30:00", 900.0);
-        let short = interval(0, "10:00:00", "10:10:00", 400.0);
-        let denser = interval(0, "10:05:00", "10:15:00", 500.0);
-        assert_eq!(intervals_that_count(Metric::named(STEPS), vec![long, short, denser]), [denser]);
+    fn within_a_source_a_longer_interval_keeps_what_the_shorter_ones_do_not_explain() {
+        let expect = |parts: &[(&str, &str, f64)]| -> Vec<(String, String, f64)> {
+            parts.iter().map(|(start, end, value)| ((*start).to_owned(), (*end).to_owned(), *value)).collect()
+        };
+        let hour = ("10:00:00", "11:00:00", 3000.0);
+        assert_eq!(
+            steps(&[hour, ("10:20:00", "10:21:00", 5.0)]),
+            expect(&[("10:00", "10:20", 1015.0), ("10:20", "10:21", 5.0), ("10:21", "11:00", 1980.0)])
+        );
+        // Minutes that already have all of the hour are not counted twice.
+        assert_eq!(
+            steps(&[hour, ("10:00:00", "10:10:00", 1400.0), ("10:30:00", "10:40:00", 1610.0)]),
+            expect(&[("10:00", "10:10", 1400.0), ("10:30", "10:40", 1610.0)])
+        );
+        // Two versions of one walk give the larger count, whichever is longer.
+        assert_eq!(
+            steps(&[("10:00:00", "10:10:00", 900.0), ("10:00:00", "10:11:00", 1000.0)]),
+            expect(&[("10:00", "10:10", 900.0), ("10:10", "10:11", 100.0)])
+        );
+        assert_eq!(steps(&[hour, hour]), expect(&[("10:00", "11:00", 3000.0)]));
+        assert_eq!(
+            steps(&[("10:00:00", "10:10:00", 400.0), ("10:05:00", "10:15:00", 500.0)]),
+            expect(&[("10:00", "10:05", 150.0), ("10:05", "10:15", 500.0)])
+        );
     }
 
     #[test]
