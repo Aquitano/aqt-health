@@ -93,7 +93,9 @@ private fun Record.facts(packageName: String): List<Fact> =
     when (this) {
         is ExerciseSessionRecord -> listOf(workout(packageName))
         is SleepSessionRecord -> listOf(Sleep(startTime.iso(), endTime.iso(), SleepData(stages())))
-        is StepsRecord -> listOf(Interval("steps", startTime.iso(), endTime.iso(), count.toDouble()))
+        // Phones do store zero steps, although a StepsRecord cannot be made with them in a unit test. As a fact it would
+        // hide the steps that another app counted at the same time.
+        is StepsRecord -> if (count == 0L) emptyList() else listOf(Interval("steps", startTime.iso(), endTime.iso(), count.toDouble()))
         // The server refuses a record with an impossible value, and one bad reading should not cost the others.
         is HeartRateRecord -> samples.filter { it.beatsPerMinute in HEART_RATES }.map { Sample("heart_rate", it.time.iso(), it.beatsPerMinute.toDouble()) }
         is RestingHeartRateRecord -> measured("resting_heart_rate", time, beatsPerMinute.toDouble())

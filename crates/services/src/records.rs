@@ -1,4 +1,4 @@
-//! Records that clients push, such as an importer for Health Connect.
+//! Records that clients push, such as the Android app.
 
 use std::collections::{BTreeSet, HashMap};
 

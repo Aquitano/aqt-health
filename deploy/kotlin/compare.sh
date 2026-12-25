@@ -45,7 +45,8 @@ read_api "$(setting "$new" AQT_HEALTH_OWNER_KEY)" -d "first=$first" -d "last=$la
 echo "$first to $last, days of $zone. Days that differ by more than 1%:"
 jq -rs --slurpfile new "$scratch/new" '
   def round2: . * 100 | round / 100;
-  (add | map(select(.value != 0) | . + {server: "kotlin"})) + ($new[0] | map(. + {server: "rust"}))
+  (add | map(. + {server: "kotlin"})) + ($new[0] | map(. + {server: "rust"}))
+  | map(select(.value != 0))
   | group_by([.name, .date])
   | map({name: .[0].name, date: .[0].date} + (map({(.server): .value}) | add))
   | map(. + {same: (.kotlin != null and .rust != null and ((.kotlin - .rust) | fabs) <= (.kotlin | fabs) * 0.01)})
