@@ -5,9 +5,9 @@
 # exits when idle. A plain `up -d` starts an app that exits after 10 idle minutes
 # and stays down. "On demand" in the README says how to keep it running.
 #
-# The project name keeps the volume aqt-health-deploy_aqt_health_pgdata whatever
+# The project name keeps the volume aqt-health-server_aqt_health_pgdata whatever
 # the directory is called, and apart from a local checkout's stack.
-name: aqt-health-deploy
+name: aqt-health-server
 
 services:
   postgres:
@@ -49,7 +49,7 @@ services:
       postgres:
         condition: service_healthy
     # systemd starts and restarts the app; a Docker restart would undo an idle exit.
-    restart: "no"
+    restart: "${AQT_HEALTH_RESTART:-no}"
     # Outlasts the app's own 30-second shutdown limit so open requests can finish.
     stop_grace_period: 35s
     read_only: true
