@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE syncs SET completed = completed + 1, attempts = CASE WHEN $2 THEN 0 ELSE attempts END WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ee2a32a9a0a2890dbc5adb311b4c4792c8deebea917bacaaaf6f792901393e0"
+}

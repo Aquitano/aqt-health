@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT series.id, series.rank, streams.source_id\n         FROM series JOIN streams ON streams.id = series.stream_id\n         WHERE metric = $1 AND segment IS NOT DISTINCT FROM $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rank",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "rank"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "source_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "257162b8c9354dba4907e889275ebf114ad7ceee03c85204cacd1d9e20fa5c4d"
+}

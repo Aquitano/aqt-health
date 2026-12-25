@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH changed AS (\n             UPDATE streams SET next_run_at = CASE WHEN code = ANY($2) THEN $3::timestamptz END,\n                                failures = 0, last_error = NULL\n             WHERE source_id = $1 AND (code = ANY($2)) = (next_run_at IS NULL)\n         )\n         INSERT INTO streams (source_id, code, next_run_at)\n         SELECT $1, offered.code, $3 FROM UNNEST($2::text[]) AS offered(code)\n         WHERE NOT EXISTS (SELECT 1 FROM streams WHERE source_id = $1 AND streams.code = offered.code)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4766f7811ccebea6594379a845ad97622273b558f78bb92d826a3a0eaa3c56ab"
+}

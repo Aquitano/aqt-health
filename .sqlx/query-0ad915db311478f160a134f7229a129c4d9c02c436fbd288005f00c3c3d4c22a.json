@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT metric, segment, min(first) AS \"first!\", max(last) AS \"last!\" FROM series\n           CROSS JOIN LATERAL (\n               SELECT min(at) AS first, max(at) AS last FROM samples WHERE series_id = series.id\n               UNION ALL SELECT min(start_at), max(end_at) FROM intervals WHERE series_id = series.id\n               UNION ALL SELECT min(at), max(at) FROM buckets WHERE series_id = series.id\n           ) AS extent\n           GROUP BY metric, segment HAVING min(first) IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "metric",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "metric"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "segment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "first!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "last!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "0ad915db311478f160a134f7229a129c4d9c02c436fbd288005f00c3c3d4c22a"
+}

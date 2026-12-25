@@ -3,52 +3,150 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+# Runs on main wait for each other, so an older image cannot become `latest` after a newer one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    name: Gradle tests
+  rust:
+    name: Server
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aqt_health
+          POSTGRES_PASSWORD: aqt_health
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://aqt_health:aqt_health@localhost:5432/aqt_health
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 25
-        uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          distribution: temurin
-          java-version: "25"
-          cache: gradle
+          persist-credentials: false
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: sqlx-cli@0.9.1,cargo-deny
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: ./gradlew check --continue
+        run: cargo test --workspace --locked
+
+      - name: Check that .sqlx matches the queries and the schema
+        run: |
+          cargo sqlx migrate run --source crates/storage/migrations
+          cargo sqlx prepare --workspace --check
+
+      - name: Check that openapi.json matches the API
+        run: cargo run --locked --quiet -- openapi | diff openapi.json -
+
+      - name: Check the dependencies for known vulnerabilities and licenses
+        run: cargo deny --locked check
 
   cli:
-    name: CLI tests
+    name: CLI
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: cli
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: "1.4.3"
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
 
-      - name: Typecheck
-        run: bun run typecheck
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
 
-      - name: Run tests
-        run: bun test
+  image:
+    name: Image
+    needs: [rust, cli]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Pull requests publish too, so that a change can be tried on a server before it is merged. Forks and
+      # Dependabot get a token that cannot.
+      IS_PUBLISHED: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+      # Names the image of a pull request after its last commit instead of the merge GitHub tests.
+      DOCKER_METADATA_PR_HEAD_SHA: "true"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Name the image
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/aqt-health-api
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: |
+            aqt-health-api:local
+            ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Use the image with the CLI
+        run: scripts/smoke.sh
+
+      - name: Log in to the GitHub Container Registry
+        if: env.IS_PUBLISHED == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the tested image
+        if: env.IS_PUBLISHED == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: xargs -n 1 docker push <<<"$TAGS"

@@ -1,0 +1,134 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, provider, account, status AS \"status: SourceStatus\", credentials, token_expires_at, scope,\n                  sync_enabled, cadence_minutes, lookback_days\n           FROM sources ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "status: SourceStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "credentials",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "credentials"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "token_expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "token_expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "sync_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "sync_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "cadence_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "cadence_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "lookback_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "lookback_days"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3d1569bb002ee63b3a0022e4db0257097a870212a1c353d3aa2e35737e5ca0f9"
+}

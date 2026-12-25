@@ -1,59 +1,33 @@
-.gradle
-.kotlin/
-build/
-!gradle/wrapper/gradle-wrapper.jar
-!**/src/main/**/build/
-!**/src/test/**/build/
+target/
 
-### STS ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-bin/
-!**/src/main/**/bin/
-!**/src/test/**/bin/
-
-### IntelliJ IDEA ###
+# Editors and agents
 .idea
-*.iws
 *.iml
-*.ipr
-out/
-!**/src/main/**/out/
-!**/src/test/**/out/
+.vscode/
+.claude/
+.codex/config.toml
 
-### aqt-health ###
+# Local data and secrets
 data/
-cli/node_modules/
-cli/dist/
 *.db
 *.db-shm
 *.db-wal
 .env
+backup.env
+backups/
 .env.*
 !.env.example
+
+# Local overrides
 compose.override.y*ml
 docker-compose.override.y*ml
-!docker-compose.override.example.yml
-application-local.yaml
-docs/index.html
-docs/.swagger-codegen/
-docs/.swagger-codegen-ignore
-aqt-health.yaml
-src/main/resources/openapi/aqt-health.yaml
-.claude/
 
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
+cli/node_modules/
+cli/dist/
 
-### VS Code ###
-.vscode/
-.codex/config.toml
+# Android app
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties

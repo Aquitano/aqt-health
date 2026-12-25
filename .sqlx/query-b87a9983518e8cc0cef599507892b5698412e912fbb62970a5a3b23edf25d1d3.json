@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sources SET status = 'connected' WHERE id = $1 AND status <> 'connected'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b87a9983518e8cc0cef599507892b5698412e912fbb62970a5a3b23edf25d1d3"
+}

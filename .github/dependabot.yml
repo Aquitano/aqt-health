@@ -1,17 +1,46 @@
 version: 2
 updates:
-  - package-ecosystem: gradle
+  - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
-      kotlin:
+      opentelemetry:
         patterns:
-          - "jvm"
-          - "org.jetbrains.kotlin*"
+          - "opentelemetry*"
+      utoipa:
+        patterns:
+          - "utoipa*"
+
+  - package-ecosystem: bun
+    directory: "/cli"
+    schedule:
+      interval: weekly
+    groups:
+      cli:
+        patterns:
+          - "*"
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: gradle
+    directory: "/android"
+    schedule:
+      interval: weekly
+    groups:
+      android:
+        patterns:
+          - "*"

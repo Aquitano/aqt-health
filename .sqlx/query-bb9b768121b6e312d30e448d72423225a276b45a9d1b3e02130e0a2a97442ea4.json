@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM batches WHERE received_at < $1 AND (request ? 'days' OR request = '\"current\"')\n           AND NOT EXISTS (SELECT 1 FROM origins WHERE origins.batch_id = batches.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb9b768121b6e312d30e448d72423225a276b45a9d1b3e02130e0a2a97442ea4"
+}

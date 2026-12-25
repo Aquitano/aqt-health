@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the socket-activated aqt-health units for one deploy directory, the
 # directory that holds docker-compose.deploy.yml and .env, then enables the
-# socket and the wake timer.
+# socket, the wake timer and the nightly backup. The backup runs backup.sh from
+# beside this script, so keep the directory this script is in.
 #
 #   deploy/install.sh [--user] <deploy-dir>
 #
@@ -47,10 +48,11 @@ else
   unit_dir=/etc/systemd/system
 fi
 
-source_dir=$(dirname "$(realpath "$0")")/systemd
+source_dir=$(dirname "$(realpath "$0")")
 mkdir -p "$unit_dir"
-for unit in "$source_dir"/aqt-health*; do
+for unit in "$source_dir"/systemd/aqt-health*; do
   sed -e "s|@DEPLOY_DIR@|$deploy_dir|g" \
+    -e "s|@SOURCE_DIR@|$source_dir|g" \
     -e "s|@API_PORT@|$api_port|g" \
     -e "s|@APP_PORT@|$app_port|g" \
     -e "s|@CONTAINER@|$project-app|g" \
@@ -59,7 +61,7 @@ for unit in "$source_dir"/aqt-health*; do
 done
 
 "${systemctl[@]}" daemon-reload
-"${systemctl[@]}" enable --now aqt-health-proxy.socket aqt-health-wake.timer
+"${systemctl[@]}" enable --now aqt-health-proxy.socket aqt-health-wake.timer aqt-health-backup.timer
 # A rerun with a new port takes effect only once the socket restarts, and systemd
 # refuses to start a socket while the proxy it triggered still runs. Stopping the
 # app stops the proxy too, through BindsTo.

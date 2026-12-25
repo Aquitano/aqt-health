@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO syncs (source_id, trigger, streams, first_day, last_day, status, created_at)\n         VALUES ($1, 'manual', $2, $3, $4, 'queued', $5) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "syncs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "TextArray",
+        "Date",
+        "Date",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f7ebe9aa1387c03394c6f0de19f628ff13c8b3bc1d946a721c1afc6d129dbd4c"
+}

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO buckets (series_id, at, count, sum, min, max)\n             SELECT * FROM UNNEST($1::int[], $2::timestamptz[], $3::int[], $4::float8[], $5::float8[], $6::float8[])\n             ON CONFLICT (series_id, at) DO UPDATE\n             SET count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "TimestamptzArray",
+        "Int4Array",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7ecdd0d32a484b0bb8750a1e866a8dc8f7cca9a676f7d7e54c6db3b16611e28"
+}

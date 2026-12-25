@@ -1,0 +1,81 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT found.at AS \"at!\", found.end_at AS \"end_at?\", found.value AS \"value!\", series.context,\n                  series.segment, streams.source_id\n           FROM series JOIN streams ON streams.id = series.stream_id\n           CROSS JOIN LATERAL (\n               SELECT at, NULL::timestamptz AS end_at, value FROM samples\n               WHERE series_id = series.id AND at >= $4 AND at < $5\n               UNION ALL\n               SELECT start_at, end_at, value FROM intervals\n               WHERE series_id = series.id AND start_at >= $4 AND start_at < $5\n               UNION ALL\n               SELECT date::timestamp AT TIME ZONE 'UTC', (date + 1)::timestamp AT TIME ZONE 'UTC', value FROM daily\n               WHERE series_id = series.id AND date >= $6 AND date <= $7\n           ) AS found\n           WHERE series.metric = $1 AND ($2::text IS NULL OR series.context = $2)\n             AND ($3::smallint IS NULL OR streams.source_id = $3)\n           ORDER BY found.at, series.id, found.end_at, found.value LIMIT $8 OFFSET $9",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "end_at?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "value!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "context",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "context"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "segment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "source_id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "streams",
+            "name": "source_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int2",
+        "Timestamptz",
+        "Timestamptz",
+        "Date",
+        "Date",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "545cf03293974fb9cf15c8d4f662970b932ac8aea6f20ee0677609a97b9d7aff"
+}

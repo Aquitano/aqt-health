@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE streams SET last_success_at = $2, failures = 0, last_error = NULL,\n                            next_run_at = CASE WHEN next_run_at IS NOT NULL THEN $3::timestamptz END\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cfd7da9f4eadaf641f631dda3309a5a591f7c964fba1493817a208041cd68a8b"
+}

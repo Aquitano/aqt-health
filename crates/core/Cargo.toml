@@ -1,0 +1,20 @@
+[package]
+name = "aqt-core"
+description = "Domain of aqt-health: metrics, facts and how overlapping sources are resolved. No IO."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_with.workspace = true
+strum.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+[env]
+# The query! macros check SQL against .sqlx, so a build never depends on what DATABASE_URL points at.
+SQLX_OFFLINE = "true"
+# All #[sqlx::test]s of a crate share 20 connections, and each may take 5. More at once wait for each other.
+RUST_TEST_THREADS = "4"

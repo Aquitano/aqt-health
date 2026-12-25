@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sources SET status = 'disconnected', credentials = NULL, token_expires_at = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "130bdbf6a224875c7d9ca396885a7a3e011d54476c20ad079f7263fe0858847b"
+}

@@ -1,7 +1,8 @@
 # Ensure shell scripts always have LF line endings on checkout
-gradlew        text eol=lf
-gradlew.bat    text eol=crlf
 *.sh           text eol=lf
+
+# The app compares applied migrations by checksum, so their bytes must not depend on the checkout
+*.sql          text eol=lf
 
 # Normalise all other text files to LF
 *              text=auto

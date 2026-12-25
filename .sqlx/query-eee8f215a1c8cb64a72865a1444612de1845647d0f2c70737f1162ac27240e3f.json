@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sources (provider, account, status, created_at, connected_at)\n         VALUES ($1, $2, 'connected', $3, $3)\n         ON CONFLICT (provider, account) DO UPDATE SET provider = EXCLUDED.provider RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eee8f215a1c8cb64a72865a1444612de1845647d0f2c70737f1162ac27240e3f"
+}

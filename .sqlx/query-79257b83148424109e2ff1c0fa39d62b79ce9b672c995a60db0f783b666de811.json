@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH newest AS (\n               SELECT id, content_hash FROM batches WHERE stream_id = $1 AND request = $2 ORDER BY id DESC LIMIT 1\n           ), seen AS (\n               SELECT origins.id FROM origins JOIN newest ON newest.id = origins.batch_id\n               WHERE newest.content_hash = $3\n           ), marked AS (\n               UPDATE origins SET checked_at = $4, emptied = FALSE\n               WHERE id IN (SELECT id FROM seen) AND (SELECT count(*) FROM seen) = $5\n               RETURNING id\n           )\n           SELECT count(*) AS \"count!\" FROM marked",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Jsonb",
+        "Bytea",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "79257b83148424109e2ff1c0fa39d62b79ce9b672c995a60db0f783b666de811"
+}

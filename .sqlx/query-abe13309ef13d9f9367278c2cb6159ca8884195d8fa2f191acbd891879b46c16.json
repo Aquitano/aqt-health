@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE streams SET enabled = $3 WHERE source_id = $1 AND code = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "TextArray",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abe13309ef13d9f9367278c2cb6159ca8884195d8fa2f191acbd891879b46c16"
+}

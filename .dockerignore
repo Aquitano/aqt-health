@@ -1,15 +1,6 @@
-# Keep the backend build context small: only Gradle sources are needed.
-.git
-.github
-.gradle
-.kotlin
-.idea
-.vscode
-.claude
-build
-docs
-data
-*.md
-.env
-.env.*
-!.env.example
+# The image needs nothing but the Rust workspace.
+*
+!Cargo.toml
+!Cargo.lock
+!.sqlx
+!crates

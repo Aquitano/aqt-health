@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sources SET status = 'needs_reauth'\n         WHERE id = $1 AND credentials IS NOT DISTINCT FROM $2 AND status = 'connected'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ac29ba90b40ef49e270c559e75b5d3ed44a1371bae6db7d8b7703d1972cd721"
+}

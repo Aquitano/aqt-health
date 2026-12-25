@@ -1,0 +1,75 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT intervals.series_id AS series, ranked.rank AS \"rank!\", intervals.start_at AS start,\n                  intervals.end_at AS \"end\", intervals.value\n           FROM UNNEST($1::int[], $2::int[]) AS ranked(id, rank)\n           JOIN intervals ON intervals.series_id = ranked.id\n           WHERE intervals.start_at >= $3 AND intervals.start_at < $5 AND intervals.end_at > $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "intervals",
+            "name": "series_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rank!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "start",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "intervals",
+            "name": "start_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "end",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "intervals",
+            "name": "end_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "value",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "intervals",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "78576c1739db6fd835f67a36d2d1c9cca8972cc11debf6f951be738b51f80186"
+}
