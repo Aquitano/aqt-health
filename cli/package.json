@@ -12,11 +12,10 @@
     "build": "bun build src/main.ts --compile --outfile dist/aqt-health"
   },
   "dependencies": {
-    "arktype": "^2.2.9",
-    "fflate": "^0.8.3"
+    "arktype": "^3.0.11"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "typescript": "^7.0.2"
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
   }
 }

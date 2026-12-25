@@ -14,7 +14,7 @@ cd "$deploy_dir"
 umask 077
 
 readonly keep=14 scratch=aqt_health_restore_check
-readonly restic_image=restic/restic:0.18.1
+readonly restic_image=restic/restic:0.20.0
 
 setting() { [[ ! -f backup.env ]] || sed -n "s/^$1=//p" backup.env | tail -n 1; }
 heartbeat=$(setting AQT_HEALTH_BACKUP_HEARTBEAT_URL)

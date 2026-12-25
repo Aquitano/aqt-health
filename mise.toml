@@ -1,6 +1,6 @@
 [tools]
 rust = "1.100.1"
-bun = "1.4.3"
+bun = "1.5.0"
 
 [env]
 DATABASE_URL = "{{ env.DATABASE_URL | default(value='postgres://aqt_health:aqt_health@localhost:5432/aqt_health') }}"
