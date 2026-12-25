@@ -13,6 +13,8 @@ data/
 *.db-shm
 *.db-wal
 .env
+backup.env
+backups/
 .env.*
 !.env.example
 
@@ -22,3 +24,10 @@ docker-compose.override.y*ml
 
 cli/node_modules/
 cli/dist/
+
+# Android app
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties

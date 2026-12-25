@@ -10,6 +10,7 @@ Scopes in use:
 
 - `api` for routes, OpenAPI, authentication and request validation
 - `cli` for the `aqt-health` client in `cli/`
+- `android` for the phone app in `android/`
 - `db` for the schema and connection setup
 - `deploy` for the image, compose files, systemd units and backups
 - `deps` for dependency updates

@@ -59,14 +59,7 @@ A few things to know about the numbers:
 
 **Hevy** takes a [personal key](https://developers.hevy.com/api-key) in `AQT_HEALTH_HEVY_API_KEY`, which needs Hevy Pro.
 
-**Health Connect** keeps its data on the phone. [Export a backup](https://support.google.com/android/answer/15323271?hl=en) and import it:
-
-```bash
-aqt-health import-health-connect "Health Connect.zip"          # count the records, without a server
-aqt-health import-health-connect "Health Connect.zip" --apply  # send them
-```
-
-Importing the same backup again changes nothing, and a later backup updates the records it has in common. Records deleted on the phone stay. The backup format belongs to Android and can change between releases.
+**Health Connect** keeps its data on the phone, so an [app](#android-app) sends it.
 
 **Your own scripts** send records with `POST /records`:
 
@@ -82,6 +75,27 @@ curl -X POST http://localhost:8080/records -H "Authorization: Bearer local-dev-k
 ```
 
 A record replaces what was stored under its `key`, and one with an empty list of `facts` deletes it. An invalid record is reported and does not hold up the others.
+
+## Android app
+
+The app in [`android/`](android/) reads Health Connect every hour and sends what is new, changed or deleted. It syncs workouts, steps, sleep, heart rate, resting heart rate, weight, height, body fat, bone mass, oxygen saturation, VO2 max, respiratory rate and blood pressure. It needs Android 14.
+
+```bash
+cd android
+ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug   # app/build/outputs/apk/debug/app-debug.apk
+```
+
+Build every version on the same machine, because Android only updates an app that is signed with the same debug key.
+
+1. Create a key for the phone with `aqt-health create-key phone role=ingest`.
+2. Give the server an HTTPS address that the phone reaches, for example with `tailscale serve --bg 8080`.
+3. Enter both in the app and tap Save. Then grant access to every type, to background reads and to data older than 30 days.
+
+The first sync reads everything Health Connect has, and so does the first one with another address. Later ones read the changes and send nothing when there are none, so they do not wake the server. A sync that fails continues where it stopped with the next run. The app lists records that the server did not take under Not sent.
+
+- Every app that writes to Health Connect is an account of its own in `aqt-health sources`.
+- Android forgets changes after about 30 days. If the app does not run for that long, records deleted in the meantime stay on the server.
+- Workouts have Android's names for exercises. A barbell bench press arrives as `Bench press`, and an exercise that Android does not know as `Weightlifting`. Weights are there when the app that logged them stores them. Hevy's own sync has all of it.
 
 ## Syncing
 
@@ -148,7 +162,7 @@ The server reads environment variables. It checks all of them when it starts, an
 
 ## Deployment
 
-CI tests every push to `main`, builds the image, uses it through the CLI, and only then publishes `ghcr.io/aquitano/aqt-health-api` with the tags `latest` and `sha-<short-commit>`.
+CI tests every pull request and every push to `main`, builds the image, uses it through the CLI, and only then publishes `ghcr.io/aquitano/aqt-health-api` as `sha-<short-commit>`. Only `main` also moves `latest`.
 
 ### On demand
 
@@ -180,7 +194,7 @@ The host needs systemd, Docker with the compose plugin, and curl.
 
 A request that arrives in the moment between the server's exit and the next start gets a closed connection. The CLI tries again.
 
-To keep the server running instead, leave `AQT_HEALTH_IDLE_EXIT_MINUTES` empty, change `restart: "no"` to `restart: unless-stopped`, skip `install.sh`, and run `docker compose -f docker-compose.deploy.yml up -d`.
+To keep the server running instead, set `AQT_HEALTH_IDLE_EXIT_MINUTES=` and `AQT_HEALTH_RESTART=unless-stopped` in `.env`, skip `install.sh`, and run `docker compose -f docker-compose.deploy.yml up -d`.
 
 ### Backups
 
