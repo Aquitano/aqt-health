@@ -1,6 +1,5 @@
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { type } from "arktype";
-import { healthConnectBatches } from "./health-connect";
 
 export type Io = { out: (text: string) => void; err: (text: string) => void };
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -22,7 +21,7 @@ const requestError = (code: string, message: string): Result<never> => ({
 });
 
 type Config = { baseUrl: URL; basePath: string; apiKey: string };
-type Flags = { all: boolean; maxItems: number; apply: boolean };
+type Flags = { all: boolean; maxItems: number };
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Fields = Readonly<Record<string, string>>;
 type Call = { config: Config; argument: string | undefined; fields: Fields; flags: Flags };
@@ -31,8 +30,6 @@ type Command = {
   /** What follows the name, for example `<id>` or `[date]`. The brackets decide whether an argument is needed. */
   usage: string;
   about: string;
-  /** Works without a server. */
-  isLocal?: (flags: Flags) => boolean;
   run: (call: Call) => Promise<Result<unknown>>;
 };
 
@@ -117,12 +114,6 @@ const groups: Record<string, Record<string, Command>> = {
       },
     },
     syncs: reads("[id] [limit=]", "The last syncs, or how one goes", "syncs"),
-    "import-health-connect": {
-      usage: "<backup.zip|export.db> [--apply]",
-      about: "Count the records of an Android backup, or send them with --apply",
-      isLocal: ({ apply }) => !apply,
-      run: ({ config, argument = "", flags }) => importHealthConnect(argument, flags.apply ? config : undefined),
-    },
   },
   "Manage API keys": {
     keys: reads("", "Every key, without the keys themselves", "keys"),
@@ -162,11 +153,10 @@ Environment
   AQT_HEALTH_URL      Where the server is (default ${DEFAULT_URL})
   AQT_HEALTH_API_KEY  A key of the server
 
-Errors are JSON on stderr. Exit code 1 means a failed request or import, 2 means a usage error.
+Errors are JSON on stderr. Exit code 1 means a failed request, 2 means a usage error.
 `;
 
 const options = {
-  apply: { type: "boolean", default: false },
   all: { type: "boolean", default: false },
   "max-items": { type: "string" },
   pretty: { type: "boolean", default: false },
@@ -200,11 +190,10 @@ function parseCommand(argv: string[]): Result<Parsed | "help"> {
     if (Object.hasOwn(fields, field)) return usageError(`Pass ${field} once`);
     fields[field] = value;
   }
-  if (values.apply && name !== "import-health-connect") return usageError("--apply only applies to import-health-connect");
   if (values["max-items"] !== undefined && !values.all) return usageError("--max-items only applies with --all");
   const maxItems = Number(values["max-items"] ?? DEFAULT_MAX_ITEMS);
   if (!Number.isSafeInteger(maxItems) || maxItems < 1) return usageError("--max-items must be a positive whole number");
-  return ok({ command, argument, fields, flags: { all: values.all, maxItems, apply: values.apply }, pretty: values.pretty });
+  return ok({ command, argument, fields, flags: { all: values.all, maxItems }, pretty: values.pretty });
 }
 
 function readConfig(env: Env): Result<Config> {
@@ -344,7 +333,7 @@ async function withSource(
   use: (id: number) => Promise<Result<unknown>>,
 ): Promise<Result<unknown>> {
   if (name && /^\d+$/.test(name)) return use(Number(name));
-  const response = await read(config, "sources", {}, { all: false, maxItems: 1, apply: false });
+  const response = await read(config, "sources", {}, { all: false, maxItems: 1 });
   if (!response.ok) return response;
   const sources = Sources(response.value);
   if (sources instanceof type.errors) return requestError("invalid_response", "The server did not return its sources");
@@ -406,32 +395,6 @@ async function describeEndpoints(config: Config, path: string | undefined): Prom
   return match ? ok(match) : usageError(`No read endpoint matches ${wanted}. Run aqt-health endpoints to list them.`);
 }
 
-const Pushed = type({ added: "number", removed: "number", rejected: type({ "key?": "string", reason: "string" }).array() });
-
-async function importHealthConnect(file: string, config?: Config): Promise<Result<unknown>> {
-  const counts: Record<string, number> = {};
-  const total = { added: 0, removed: 0, rejected: [] as unknown[] };
-  try {
-    for await (const { dataType, account, records } of healthConnectBatches(file)) {
-      counts[dataType] = (counts[dataType] ?? 0) + records.length;
-      if (!config) continue;
-      const target = resolve(config, "records");
-      if (!target.ok) return target;
-      const body = `{"source":"health_connect","account":${JSON.stringify(account)},"records":[${records.join(",")}]}`;
-      const response = await requestJson(config, target.value, "POST", body);
-      if (!response.ok) return response;
-      const pushed = Pushed(response.value);
-      if (pushed instanceof type.errors) return requestError("invalid_response", "The server did not say what it stored");
-      total.added += pushed.added;
-      total.removed += pushed.removed;
-      total.rejected.push(...pushed.rejected);
-    }
-    return ok(config ? { counts, ...total } : { preview: true, counts });
-  } catch (error) {
-    return requestError("import_failed", `Could not import Health Connect: ${String(error)}`);
-  }
-}
-
 export async function run(argv: string[], env: Env, io: Io): Promise<number> {
   const report = (failure: Failure) => {
     io.err(`${JSON.stringify(failure.body)}\n`);
@@ -444,7 +407,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
     return 0;
   }
   const { command, argument, fields, flags, pretty } = parsed.value;
-  const config = readConfig(command.isLocal?.(flags) ? { ...env, AQT_HEALTH_API_KEY: "none" } : env);
+  const config = readConfig(env);
   if (!config.ok) return report(config.failure);
   const result = await command.run({ config: config.value, argument, fields, flags });
   if (!result.ok) return report(result.failure);

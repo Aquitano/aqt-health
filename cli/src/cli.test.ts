@@ -1,11 +1,5 @@
-import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { zipSync } from "fflate";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { run } from "./cli";
-import { healthConnectBatches } from "./health-connect";
 
 const API_KEY = "test-key";
 type Seen = { method: string; path: string; body: unknown };
@@ -194,67 +188,4 @@ test("endpoints lists reads and describes the one that a path means", async () =
   });
   expect((await cli("endpoints", "metrics/weight")).json).toMatchObject({ path: "/metrics/{metric}" });
   expect((await cli("endpoints", "records")).exitCode).toBe(2);
-});
-
-test("a Health Connect backup becomes facts with keys that stay the same", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "aqt-health-test-"));
-  try {
-    const file = join(dir, "health_connect_export.db");
-    const db = new Database(file, { create: true });
-    db.exec(`
-      CREATE TABLE application_info_table (row_id INTEGER PRIMARY KEY, package_name TEXT);
-      INSERT INTO application_info_table VALUES (1, 'example.app');
-      CREATE TABLE exercise_session_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, app_info_id INTEGER,
-        start_time INTEGER, end_time INTEGER, title TEXT, exercise_type INTEGER);
-      INSERT INTO exercise_session_record_table VALUES (5, X'0afe', 1, 1000, 90000, 'Legs', 81);
-      CREATE TABLE exercise_segments_table (parent_key INTEGER REFERENCES exercise_session_record_table(row_id),
-        segment_type INTEGER, repetitions_count INTEGER);
-      INSERT INTO exercise_segments_table VALUES (5, 55, 10);
-      CREATE TABLE heart_rate_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, start_time INTEGER, end_time INTEGER);
-      INSERT INTO heart_rate_record_table VALUES (1, X'cc', 1000, 5000);
-      CREATE TABLE heart_rate_record_series_table (parent_key INTEGER REFERENCES heart_rate_record_table(row_id),
-        beats_per_minute INTEGER, epoch_millis INTEGER);
-      INSERT INTO heart_rate_record_series_table VALUES (1, 61, 1000), (1, 63, 4000), (1, 254, 4500);
-      CREATE TABLE menstruation_flow_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, time INTEGER, flow INTEGER);
-      INSERT INTO menstruation_flow_record_table VALUES (1, X'dd', 1000, 2);
-      CREATE TABLE steps_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, start_time INTEGER, end_time INTEGER, count INTEGER);
-      INSERT INTO steps_record_table VALUES (1, X'aabb', 1000, 90000, 0), (2, X'aacc', 1000, 90000, 12);
-      CREATE TABLE weight_record_table (row_id INTEGER PRIMARY KEY, uuid BLOB, time INTEGER, weight REAL);
-      INSERT INTO weight_record_table VALUES (1, X'1234', 1000, 74500);
-    `);
-    db.close();
-    const zip = join(dir, "backup.zip");
-    await Bun.write(zip, zipSync({ "health_connect_export.db": await Bun.file(file).bytes() }));
-    await expect(healthConnectBatches(zip, 1024).next()).rejects.toThrow("exceeds the ZIP import limit");
-
-    const before = seen.length;
-    const counts = { "exercise-session": 1, "heart-rate": 1, "menstruation-flow": 1, steps: 2, weight: 1 };
-    expect((await cli("import-health-connect", zip)).json).toEqual({ preview: true, counts });
-    expect(seen.length).toBe(before);
-    expect((await cli("import-health-connect", zip, "--apply")).json).toEqual({ counts, added: 10, removed: 0, rejected: [] });
-    const pushes = seen.slice(before).map(({ body }) => body as { account: string; records: { key: string; facts: object[] }[] });
-    expect(pushes[0]).toMatchObject({
-      source: "health_connect",
-      account: "example.app",
-      records: [{
-        key: "exercise-session:0afe",
-        facts: [{ type: "workout", data: { title: "Legs", exercises: [{ title: "Squat", sets: [{ reps: 10 }] }] } }],
-      }],
-    });
-    const at = (second: number) => `1970-01-01T00:00:0${second}.000Z`;
-    expect(pushes.slice(1).flatMap(({ records }) => records)).toEqual([
-      { key: "heart-rate:cc", facts: [
-        { type: "sample", metric: "heart_rate", at: at(1), value: 61 },
-        { type: "sample", metric: "heart_rate", at: at(4), value: 63 },
-      ] },
-      { key: "menstruation-flow:dd", facts: [
-        { type: "document", kind: "menstruation-flow", start: at(1), data: expect.objectContaining({ flow: 2 }) },
-      ] },
-      { key: "steps:aabb", facts: [] },
-      { key: "steps:aacc", facts: [{ type: "interval", metric: "steps", start: at(1), end: "1970-01-01T00:01:30.000Z", value: 12 }] },
-      { key: "weight:1234", facts: [{ type: "sample", metric: "weight", at: at(1), value: 74.5 }] },
-    ]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
