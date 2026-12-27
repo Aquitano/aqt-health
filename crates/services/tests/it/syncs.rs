@@ -91,6 +91,22 @@ async fn an_unreadable_day_holds_up_no_later_one_and_is_fetched_until_it_can_be_
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]
+async fn an_unreadable_day_in_a_multi_day_answer_is_retried_alone(pool: PgPool) {
+    let fake = Arc::new(Fake::default());
+    fake.set_steps("2026-04-05", 800);
+    fake.set_steps("2026-04-06", "many");
+    fake.set_steps("2026-04-07", 900);
+    let server = start_with(pool, fake).await;
+
+    assert_eq!(server.steps().await, [(day("2026-04-05"), 800.0), (day("2026-04-07"), 900.0)]);
+    let requests = server.fake.take_requests("steps");
+    assert!(requests.contains(&days("2026-04-05", "2026-04-05")));
+    assert!(requests.contains(&days("2026-04-06", "2026-04-06")));
+    assert!(requests.contains(&days("2026-04-07", "2026-04-07")));
+    assert_eq!(server.last_sync().await.0, "partial");
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
 async fn a_stream_that_cannot_be_reached_holds_up_no_other(pool: PgPool) {
     let fake = Arc::new(Fake::default());
     fake.fail(Some(("steps", ErrorKind::Unreachable)));
