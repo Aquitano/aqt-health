@@ -49,12 +49,31 @@ class AqtHealthClient(
 ) : RecordsApi {
     private val endpoint = baseUrl.newBuilder().addPathSegment("records").build()
 
-    override suspend fun upload(push: Push): UploadResult {
+    override suspend fun upload(push: Push): UploadResult = post(push.body())
+
+    /**
+     * Says why this server and key do not work together, or nothing when they do. The server looks at the key before
+     * the body, so an empty body that it finds invalid proves both and stores nothing.
+     */
+    suspend fun problem(): String? =
+        when (val answer = post("{}")) {
+            is UploadResult.Unreachable -> "The phone cannot reach ${answer.reason}. Is Tailscale on?"
+            is UploadResult.Rejected ->
+                when {
+                    answer.status == 400 && answer.summary != null -> null
+                    answer.status == 401 -> "The server does not know this key. Make a new code."
+                    answer.status == 403 -> "This key may not send records. Make a new code."
+                    else -> NOT_THE_SERVER.format(baseUrl.host, answer.status)
+                }
+            is UploadResult.Stored -> NOT_THE_SERVER.format(baseUrl.host, 200)
+        }
+
+    private suspend fun post(body: String): UploadResult {
         val request =
             Request.Builder()
                 .url(endpoint)
                 .header("Authorization", "Bearer $apiKey")
-                .post(push.body().toRequestBody(jsonType))
+                .post(body.toRequestBody(jsonType))
                 .build()
         return withContext(Dispatchers.IO) { send(request, RECONNECT_RETRIES) }
     }
@@ -109,6 +128,7 @@ class AqtHealthClient(
     private data class Issue(val field: String, val message: String)
 
     private companion object {
+        const val NOT_THE_SERVER = "%s does not answer like an AQT Health server (HTTP %d)."
         const val RECONNECT_RETRIES = 2
         const val RECONNECT_DELAY_MS = 2_000L
         val answerJson = Json { ignoreUnknownKeys = true }

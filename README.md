@@ -25,7 +25,14 @@ export AQT_HEALTH_API_KEY=local-dev-key
 bun src/main.ts brief --pretty
 ```
 
-`bun run build` compiles the CLI into a single binary, `cli/dist/aqt-health`. The examples below use that name.
+`bun run build` compiles the CLI into a single binary, `cli/dist/aqt-health`. The examples below use that name, so put it on your `PATH`:
+
+```bash
+bun run build && install -D dist/aqt-health ~/.local/bin/aqt-health
+aqt-health login https://health.tailnet.ts.net   # asks for a key once and remembers it
+```
+
+The key can be the server's `AQT_HEALTH_OWNER_KEY` or one of `create-key` with the role `owner`. One with the role `reader` is enough to read, but not to pair a phone, sync or manage keys. Agents and scripts can set `AQT_HEALTH_URL` and `AQT_HEALTH_API_KEY` instead, which count more than the login.
 
 ## Reading
 
@@ -40,6 +47,8 @@ aqt-health sleep stages=true
 aqt-health workouts first=2026-12-01
 aqt-health exercises                        # every exercise with its best sets
 ```
+
+In a terminal the answers are text to read. Everything else, such as an agent or a pipe, gets JSON, and `--json` prints it in a terminal too.
 
 `aqt-health --help` lists all commands, and `aqt-health endpoints` the parameters of each read. Days are local days and include the last one. Requests take `timezone=Europe/Vienna`, and the server's `AQT_HEALTH_TIMEZONE` is the default.
 
@@ -87,11 +96,14 @@ ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug   # app/build/outputs/apk/deb
 
 Build every version on the same machine, because Android only updates an app that is signed with the same debug key.
 
-1. Create a key for the phone with `aqt-health create-key phone role=ingest`.
-2. Give the server an HTTPS address that the phone reaches, for example with `tailscale serve --bg 8080`.
-3. Enter both in the app and tap Save. Then grant access to every type, to background reads and to data older than 30 days.
+1. Give the server an HTTPS address that the phone reaches, for example with `tailscale serve --bg 8080`.
+2. Run `aqt-health connect` on your computer, logged in with an owner key. It makes a key that can only send records, and shows it with the address as a QR code. If the CLI reaches the server in another way than the phone, add `url=https://...`.
+3. Tap Scan QR code in the app. The app checks the address and the key, and the CLI says when the phone is connected.
+4. Allow access to every type, to background reads and to data older than 30 days.
 
-The first sync reads everything Health Connect has, and so does the first one with another address. Later ones read the changes and send nothing when there are none, so they do not wake the server. A sync that fails continues where it stopped with the next run. The app lists records that the server did not take under Not sent.
+Each phone gets a key of its own. `name=pixel` names it, and `aqt-health revoke-key <id>` disconnects it. Without a camera, enter the address and a key of `aqt-health create-key phone role=ingest` by hand.
+
+The first sync reads everything Health Connect has, and so does the first one with another address. Later ones read the changes and send nothing when there are none, so they do not wake the server. A sync that fails continues where it stopped with the next run. The app shows the newest value of each type, and which types it has not sent yet. It lists records that the server did not take under Not sent.
 
 - Every app that writes to Health Connect is an account of its own in `aqt-health sources`.
 - Android forgets changes after about 30 days. If the app does not run for that long, records deleted in the meantime stay on the server.

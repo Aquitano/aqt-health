@@ -1,5 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { run } from "./cli";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Io, run } from "./cli";
+import { savedPath } from "./config";
 
 const API_KEY = "test-key";
 type Seen = { method: string; path: string; body: unknown };
@@ -29,6 +33,18 @@ const server = Bun.serve({
       }
       case "/metrics/looping/values":
         return Response.json({ items: [{ value: 1 }], next: 0 });
+      case "/keys":
+        if (request.method === "POST") return Response.json({ id: 7, key: "aqt_ingest_secret" });
+        return Response.json({
+          items: [
+            { id: 1, name: "phone", role: "ingest" },
+            { id: 7, name: "phone-2", role: "ingest", lastUsedAt: "2026-12-01T10:00:00Z" },
+          ].slice(0, JSON.stringify(seen).includes("phone-2") ? 2 : 1),
+        });
+      case "/workouts":
+        return Response.json({
+          items: [{ id: "a", title: "Push \x1b]52;c;cm0=\x07day", start: "2026-12-01T10:00:00Z", end: "2026-12-01T11:00:00Z" }],
+        });
       case "/records":
         return Response.json({ added: 2, removed: 0, rejected: [] });
       case "/moved":
@@ -49,15 +65,29 @@ const server = Bun.serve({
     }
   },
 });
-afterAll(() => server.stop());
+const configHome = mkdtempSync(join(tmpdir(), "aqt-health-"));
+afterAll(() => {
+  rmSync(configHome, { recursive: true });
+  return server.stop();
+});
+
+function recording(io: Partial<Io> = {}) {
+  const output = { stdout: "", stderr: "" };
+  const recorder: Io = {
+    out: (text) => (output.stdout += text),
+    err: (text) => (output.stderr += text),
+    isTerminal: false,
+    readSecret: () => Promise.reject(new Error("no question was expected")),
+    ...io,
+  };
+  return { io: recorder, output };
+}
 
 async function cliAt(baseUrl: string, ...argv: string[]) {
-  let stdout = "";
-  let stderr = "";
-  const env = { AQT_HEALTH_URL: baseUrl, AQT_HEALTH_API_KEY: API_KEY };
-  const exitCode = await run(argv, env, { out: (text) => (stdout += text), err: (text) => (stderr += text) });
+  const { io, output } = recording();
+  const exitCode = await run(argv, { AQT_HEALTH_URL: baseUrl, AQT_HEALTH_API_KEY: API_KEY }, io);
   const parse = (text: string): unknown => (text ? JSON.parse(text) : undefined);
-  return { exitCode, json: parse(stdout), error: parse(stderr) };
+  return { exitCode, json: parse(output.stdout), error: parse(output.stderr) };
 }
 const cli = (...argv: string[]) => cliAt(server.url.href, ...argv);
 
@@ -117,6 +147,63 @@ describe("commands", () => {
   });
 });
 
+describe("login", () => {
+  const env = { XDG_CONFIG_HOME: join(configHome, "login") };
+
+  test("a key is saved for its server only after the server took it", async () => {
+    const wrong = recording({ readSecret: () => Promise.resolve("wrong-key") });
+    expect(await run(["login", server.url.href], env, wrong.io)).toBe(1);
+    expect(await Bun.file(savedPath(env)).exists()).toBe(false);
+
+    const right = recording({ readSecret: () => Promise.resolve(`${API_KEY}\n`) });
+    expect(await run(["login", server.url.href], env, right.io)).toBe(0);
+    expect(right.output.stdout).not.toContain(API_KEY);
+    expect(statSync(savedPath(env)).mode & 0o777).toBe(0o600);
+    expect(await run(["days"], env, recording().io)).toBe(0);
+  });
+
+  test("a saved login and the environment never mix a key with another server", async () => {
+    const before = seen.length;
+    // Without a URL, a key of the environment is for localhost.
+    expect(await run(["days"], { ...env, AQT_HEALTH_API_KEY: "other-key" }, recording().io)).toBe(1);
+    const other = recording();
+    expect(await run(["days"], { ...env, AQT_HEALTH_URL: new URL("other/", server.url).href }, other.io)).toBe(2);
+    expect(seen.length).toBe(before);
+  }, 10_000);
+});
+
+describe("in a terminal", () => {
+  const env = { AQT_HEALTH_URL: server.url.href, AQT_HEALTH_API_KEY: API_KEY };
+
+  test("connect shows a code for a new phone key and waits until the phone uses it", async () => {
+    const { io, output } = recording({ isTerminal: true });
+    expect(await run(["connect", "url=https://health.example.org/base"], env, io)).toBe(0);
+    expect(seen.findLast(({ method }) => method === "POST")).toMatchObject({ path: "/keys", body: { name: "phone-2", role: "ingest" } });
+    expect(output.stderr).toContain("▀");
+    expect(output.stdout).toContain("Connected as phone-2");
+  });
+
+  test("connect makes no key when the phone could not use it", async () => {
+    const before = seen.length;
+    expect(await run(["connect"], env, recording({ isTerminal: true }).io)).toBe(2);
+    expect(await run(["connect", "url=https://health.example.org"], env, recording().io)).toBe(2);
+    expect(seen.length).toBe(before);
+  });
+
+  test("text of a provider cannot send commands to the terminal", async () => {
+    const { io, output } = recording({ isTerminal: true });
+    expect(await run(["workouts"], env, io)).toBe(0);
+    expect(output.stdout).toMatch(/Push .*day/);
+    expect(output.stdout).not.toContain("\x1b]");
+  });
+
+  test("an answer without a view, or of another form, stays JSON", async () => {
+    const { io, output } = recording({ isTerminal: true });
+    expect(await run(["day"], env, io)).toBe(0);
+    expect(JSON.parse(output.stdout)).toEqual({ items: [] });
+  });
+});
+
 describe("lists", () => {
   test("--all reads every page", async () => {
     expect((await cli("values", "weight", "--all")).json).toEqual({ items: [{ value: 0 }, { value: 1 }, { value: 2 }, { value: 3 }] });
@@ -170,12 +257,12 @@ describe("requests", () => {
   }, 10_000);
 
   test("a URL that is not http or a missing key is a usage error", async () => {
-    const messages: string[] = [];
-    const io = { out: () => {}, err: (text: string) => void messages.push(text) };
-    expect(await run(["days"], { AQT_HEALTH_URL: "localhost:8080", AQT_HEALTH_API_KEY: API_KEY }, io)).toBe(2);
-    expect(await run(["days"], {}, io)).toBe(2);
-    expect(messages[0]).toContain("AQT_HEALTH_URL");
-    expect(messages[1]).toContain("AQT_HEALTH_API_KEY");
+    const wrongUrl = recording();
+    expect(await run(["days"], { AQT_HEALTH_URL: "localhost:8080", AQT_HEALTH_API_KEY: API_KEY }, wrongUrl.io)).toBe(2);
+    expect(wrongUrl.output.stderr).toContain("AQT_HEALTH_URL");
+    const noKey = recording();
+    expect(await run(["days"], { XDG_CONFIG_HOME: configHome }, noKey.io)).toBe(2);
+    expect(noKey.output.stderr).toContain("aqt-health login");
   });
 });
 

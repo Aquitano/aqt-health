@@ -45,6 +45,16 @@ enum class SyncedType(val recordType: KClass<out Record>, val label: String) {
 
     val code: String get() = label.replace(' ', '-')
 
+    /** The name on the screen. [label] is also part of the stored keys, so it stays as it is. */
+    val title: String
+        get() =
+            when (this) {
+                EXERCISE -> "Workouts"
+                SLEEP -> "Sleep"
+                VO2_MAX -> "VO2 max"
+                else -> label.replaceFirstChar(Char::uppercase)
+            }
+
     val readPermission: String get() = HealthPermission.getReadPermission(recordType)
 
     fun key(recordId: String) = "$code:$recordId"
