@@ -1,5 +1,5 @@
 # Runs the app container in the foreground. The unit becomes active once the
-# readiness endpoint answers, and only then does aqt-health-proxy.service start
+# health endpoint answers, and only then does aqt-health-proxy.service start
 # and accept the waiting connections. The app exits with 0 when idle.
 [Unit]
 Description=aqt-health API

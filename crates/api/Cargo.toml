@@ -25,6 +25,7 @@ tracing.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use aqt_core::validation::IssueCode;
 use aqt_providers::{Access, Provider};
 use aqt_queries::sources::{self, SourceReport};
 use aqt_queries::syncs::{self, Sync};
@@ -7,10 +8,11 @@ use aqt_services::App;
 use aqt_services::sources::{Callback, Connected, ConnectionStarted, SourceUpdate};
 use aqt_services::syncs::SyncRequest;
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use url::form_urlencoded;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -115,7 +117,7 @@ async fn start_connection(
     Ok((StatusCode::CREATED, Json(app.sources.connect(&provider).await?)))
 }
 
-#[derive(Deserialize, IntoParams)]
+#[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct CallbackQuery {
     code: Option<String>,
@@ -132,10 +134,19 @@ struct CallbackQuery {
 async fn finish_connection(
     State(app): State<Arc<App>>,
     Path(provider): Path<String>,
-    Query(CallbackQuery { code, state, error }): Query<CallbackQuery>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let wants_html = accepts_html(&headers);
+    let CallbackQuery { code, state, error } = match callback_query(raw_query.as_deref()) {
+        Ok(callback) => callback,
+        Err(error) if wants_html => {
+            let status = error.status();
+            error.log();
+            return Ok(connection_page(status, false));
+        }
+        Err(error) => return Err(error),
+    };
     match app.sources.complete(&provider, Callback { code, state, error }).await {
         Ok(_connected) if wants_html => Ok(connection_page(StatusCode::OK, true)),
         Ok(connected) => Ok(Json(connected).into_response()),
@@ -147,6 +158,27 @@ async fn finish_connection(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+fn callback_query(raw_query: Option<&str>) -> Result<CallbackQuery, ApiError> {
+    let mut callback = CallbackQuery { code: None, state: None, error: None };
+    for (name, value) in form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
+        let target = match name.as_ref() {
+            "code" => &mut callback.code,
+            "state" => &mut callback.state,
+            "error" => &mut callback.error,
+            _ => continue,
+        };
+        if target.is_some() {
+            return Err(ApiError::invalid_field(
+                name.as_ref(),
+                IssueCode::InvalidFormat,
+                "must be provided at most once",
+            ));
+        }
+        *target = Some(value.into_owned());
+    }
+    Ok(callback)
 }
 
 fn accepts_html(headers: &HeaderMap) -> bool {
@@ -188,7 +220,7 @@ fn connection_page(status: StatusCode, connected: bool) -> Response {
 mod tests {
     use axum::http::{HeaderMap, HeaderValue};
 
-    use super::accepts_html;
+    use super::{accepts_html, callback_query};
 
     #[test]
     fn accepts_only_a_positive_text_html_media_type() {
@@ -203,6 +235,12 @@ mod tests {
         assert!(!accepts("text/html; q=0"));
         assert!(!accepts("text/html; Q=0.0"));
         assert!(!accepts("text/htmlish"));
+    }
+
+    #[test]
+    fn callback_query_rejects_duplicate_values() {
+        let error = callback_query(Some("code=one&code=two")).unwrap_err();
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
     }
 }
 

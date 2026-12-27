@@ -38,9 +38,23 @@ pub async fn start_with(pool: PgPool, settings: ApiSettings) -> Server {
 
 impl Server {
     pub async fn send(&self, method: Method, uri: &str, key: Option<&str>, body: Option<Value>) -> Answer {
+        self.send_with_accept(method, uri, key, body, None).await
+    }
+
+    pub async fn send_with_accept(
+        &self,
+        method: Method,
+        uri: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+        accept: Option<&str>,
+    ) -> Answer {
         let mut request = Request::builder().method(method).uri(uri);
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {key}"));
+        }
+        if let Some(accept) = accept {
+            request = request.header("accept", accept);
         }
         let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
         let response = self.0.clone().oneshot(request.body(body).unwrap()).await.unwrap();
