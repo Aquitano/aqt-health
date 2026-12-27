@@ -60,17 +60,17 @@ pub async fn read_again(
     let normalized = tokio::task::spawn_blocking(move || normalize(&providers, &read_origin, batch)).await;
     let normalized = normalized.unwrap_or_else(|panic| Err(panic.to_string()));
     let mut tx = begin_write(pool).await?;
-    let (applied, normalized_ok) = match normalized {
+    let applied = match normalized {
         Ok(normalized) => {
             let source = (&*origin.provider, &*origin.account);
             let provenance = Provenance { stream_id, batch_id: id, received_at, source, is_repeated: true };
             let applied = facts::apply(&mut tx, provenance, normalized).await?;
             refresh_buckets(&mut tx, &applied.touched).await?;
-            (Ok(applied), true)
+            Ok(applied)
         }
-        Err(problem) => (Err(problem), false),
+        Err(problem) => Err(problem),
     };
-    if normalized_ok {
+    if applied.is_ok() {
         log::mark_normalized(&mut *tx, id, NORMALIZER_VERSION).await?;
     }
     tx.commit().await?;
