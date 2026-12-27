@@ -74,7 +74,7 @@ data class TypeState(val type: SyncedType, val progress: TypeProgress, val lates
 
 /** Everything the screen shows. */
 data class ScreenState(
-    /** The host of the connected server. */
+    /** The address of the connected server, without https. */
     val server: String?,
     val connecting: Connecting?,
     val status: SyncStatus,

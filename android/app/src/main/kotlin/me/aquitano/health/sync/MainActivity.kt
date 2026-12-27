@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.work.WorkManager
 import androidx.work.WorkQuery
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -112,7 +113,12 @@ private fun SyncScreen(state: AppState) {
         connecting = Connecting.Checking
         scope.launch {
             val url = parseServerUrl(settings.url)
-            val problem = if (url == null) "Use an https:// address." else AqtHealthClient(url, settings.apiKey).problem()
+            val problem =
+                when {
+                    url == null -> "Use an https:// address."
+                    !isKey(settings.apiKey) -> "A key has only letters, digits and signs, without spaces."
+                    else -> AqtHealthClient(url, settings.apiKey).problem()
+                }
             if (url == null || problem != null) {
                 connecting = Connecting.Failed(problem.orEmpty(), retry = settings)
                 return@launch
@@ -130,7 +136,7 @@ private fun SyncScreen(state: AppState) {
     val missing = granted?.let { requested - it }.orEmpty()
     MainScreen(
         ScreenState(
-            server = server?.let { parseServerUrl(it.url)?.host ?: it.url },
+            server = server?.url?.removePrefix("https://")?.trimEnd('/'),
             connecting = connecting,
             status = status,
             report = report,
@@ -171,7 +177,11 @@ private fun SyncScreen(state: AppState) {
                     .addOnSuccessListener { code ->
                         val settings = parsePairingCode(code.rawValue.orEmpty())
                         if (settings == null) connecting = Connecting.Failed("This is not a code of aqt-health connect.") else connect(settings)
-                    }.addOnFailureListener { connecting = Connecting.Failed("The scanner did not start: ${it.message}") }
+                    }.addOnFailureListener { error ->
+                        if ((error as? MlKitException)?.errorCode != MlKitException.CODE_SCANNER_CANCELLED) {
+                            connecting = Connecting.Failed("The scanner did not start: ${error.message}")
+                        }
+                    }
             },
             connect = connect,
             sync = { SyncSchedule.now(context) },

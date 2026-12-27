@@ -7,5 +7,8 @@ fun parsePairingCode(text: String): ServerSettings? {
     if (!text.startsWith(PREFIX)) return null
     val url = parseServerUrl(text.removePrefix(PREFIX).substringBefore('#')) ?: return null
     val apiKey = text.substringAfter('#', missingDelimiterValue = "")
-    return if (apiKey.isBlank()) null else ServerSettings("$url", apiKey)
+    return if (isKey(apiKey)) ServerSettings("$url", apiKey) else null
 }
+
+/** A key travels in a header, and OkHttp throws when that holds anything else. */
+fun isKey(text: String) = text.isNotEmpty() && text.all { it in '!'..'~' }

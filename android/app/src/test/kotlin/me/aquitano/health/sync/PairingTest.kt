@@ -15,5 +15,6 @@ class PairingTest {
         assertNull(parsePairingCode("aqt-health:http://health.tailnet.ts.net/#aqt_ingest_a"))
         assertNull(parsePairingCode("aqt-health:https://health.tailnet.ts.net/"))
         assertNull(parsePairingCode("aqt-health:https://health.tailnet.ts.net/#"))
+        assertNull(parsePairingCode("aqt-health:https://health.tailnet.ts.net/#aqt_ingest_a\nb"))
     }
 }
