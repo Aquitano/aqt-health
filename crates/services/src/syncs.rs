@@ -357,21 +357,19 @@ impl Engine {
             let mut is_new = false;
             if !is_done {
                 let is_continuous = unreadable.is_none();
-                let result = match self
-                    .run_request(session, provider, plan, request, is_continuous, report)
-                    .await
-                {
-                    Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
-                        match request {
-                            Request::Days(first, last) if first < last => {
-                                self.retry_days(session, provider, plan, *first, *last, is_continuous, report)
-                                    .await
+                let result =
+                    match self.run_request(session, provider, plan, request, is_continuous, report).await {
+                        Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
+                            match request {
+                                Request::Days(first, last) if first < last => {
+                                    self.retry_days(session, provider, plan, request, is_continuous, report)
+                                        .await
+                                }
+                                _ => Err(Failure::Provider(error)),
                             }
-                            _ => Err(Failure::Provider(error)),
                         }
-                    }
-                    result => result,
-                };
+                        result => result,
+                    };
                 match result {
                     // The other days may be fine, and the next sync starts at this one again.
                     Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
@@ -399,14 +397,14 @@ impl Engine {
         session: &mut Session,
         provider: &Arc<dyn Provider>,
         plan: &Plan,
-        first: NaiveDate,
-        last: NaiveDate,
+        range: &Request,
         mut is_continuous: bool,
         report: &mut StreamReport,
     ) -> Result<(), Failure> {
-        let mut day = first;
+        let Request::Days(first, last) = range else { unreachable!("only day ranges are retried") };
+        let mut day = *first;
         let mut unreadable = None;
-        while day <= last {
+        while day <= *last {
             let request = Request::Days(day, day);
             match self.run_request(session, provider, plan, &request, is_continuous, report).await {
                 Ok(()) => {}
