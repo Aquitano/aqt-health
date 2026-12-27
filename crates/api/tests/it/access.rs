@@ -51,6 +51,14 @@ async fn every_role_reaches_its_own_endpoints_only(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
+async fn readiness_checks_the_database(pool: PgPool) {
+    let server = start(pool).await;
+    let answer = server.send(Method::GET, "/ready", None, None).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["status"], "ready");
+}
+
+#[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
 async fn a_reader_sees_workouts_without_notes(pool: PgPool) {
     let server = start(pool).await;
     let reader = server.key("reader").await;
