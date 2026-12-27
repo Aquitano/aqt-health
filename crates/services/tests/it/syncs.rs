@@ -222,8 +222,9 @@ async fn an_unreadable_batch_stays_retryable_until_a_later_normalizer_can_read_i
     );
 
     fake.fail_normalize(false);
+    fake.set_normalized_steps(900);
     let readable = start_with(pool, fake).await;
-    assert_eq!(readable.steps().await, [(day("2026-04-10"), 800.0)]);
+    assert_eq!(readable.steps().await, [(day("2026-04-10"), 900.0)]);
     assert_eq!(readable.count("batches WHERE normalizer_version = 0").await, 0);
     drop(server);
 }

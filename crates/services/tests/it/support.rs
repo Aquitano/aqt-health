@@ -29,6 +29,7 @@ struct State {
     steps: Vec<(NaiveDate, Value)>,
     failure: Option<(&'static str, ErrorKind)>,
     normalize_failure: bool,
+    normalized_steps: Option<Value>,
 }
 
 impl Fake {
@@ -52,6 +53,10 @@ impl Fake {
 
     pub fn fail_normalize(&self, failing: bool) {
         self.0.lock().unwrap().normalize_failure = failing;
+    }
+
+    pub fn set_normalized_steps(&self, steps: impl Into<Value>) {
+        self.0.lock().unwrap().normalized_steps = Some(steps.into());
     }
 
     /// What was asked for one stream since the last call.
@@ -93,14 +98,21 @@ impl Provider for Fake {
     }
 
     fn normalize(&self, _: &str, answer: &Answer) -> Result<Normalized, ProviderError> {
-        if self.0.lock().unwrap().normalize_failure {
+        let state = self.0.lock().unwrap();
+        if state.normalize_failure {
             return Err(ProviderError::invalid_answer("the test normalizer failed"));
         }
+        let normalized_steps = state.normalized_steps.clone();
+        drop(state);
         let Request::Days(first, last) = answer.request else { panic!("only days are requested") };
         let mut reading = Reading::default();
         for day in serde_json::from_str::<Vec<Value>>(answer.pages[0].body.get()).unwrap() {
             let start = utc_day_start(parse_date(day["date"].as_str().unwrap()).unwrap());
-            let fact = day["steps"].as_f64().ok_or_else(|| Invalid::from("steps are not a number"));
+            let fact = normalized_steps
+                .as_ref()
+                .and_then(Value::as_f64)
+                .or_else(|| day["steps"].as_f64())
+                .ok_or_else(|| Invalid::from("steps are not a number"));
             let end = start + TimeDelta::hours(1);
             reading.add(None, fact.and_then(|steps| Fact::interval(Quantity::of(STEPS), start, end, steps)));
         }
