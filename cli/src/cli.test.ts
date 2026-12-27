@@ -50,7 +50,7 @@ const server = Bun.serve({
       case "/moved":
         return Response.redirect("/target", 302);
       case "/gateway":
-        return Response.json({ message: "Service unavailable" }, { status: 503 });
+        return Response.json({ message: "Service unavailable" }, { status: 503, headers: { "x-request-id": "req-gateway" } });
       case "/openapi":
         return Response.json({
           paths: {
@@ -135,6 +135,23 @@ describe("commands", () => {
   test("keys are created with a role and revoked by ID", async () => {
     expect(await requestOf("create-key", "agent", "role=reader")).toMatchObject({ path: "/keys", body: { name: "agent", role: "reader" } });
     expect(await requestOf("revoke-key", "4")).toMatchObject({ method: "DELETE", path: "/keys/4" });
+  });
+
+  test("key and source settings are validated before a request", async () => {
+    const before = seen.length;
+    for (const argv of [
+      ["create-key", "agent"],
+      ["create-key", "agent", "role=bad"],
+      ["create-key", "bad name", "role=reader"],
+      ["create-key", "agent", "role=reader", "extra=x"],
+      ["configure", "1", "cadenceMinutes=14"],
+      ["configure", "1", "cadenceMinutes=1.5"],
+      ["configure", "1", "lookbackDays=91"],
+      ["connect", "google_health", "unexpected=x"],
+    ]) {
+      expect((await cli(...argv)).exitCode).toBe(2);
+    }
+    expect(seen.length).toBe(before);
   });
 
   test("wrong usage names the right one and sends nothing", async () => {
@@ -227,7 +244,7 @@ describe("requests", () => {
   test("an error without the API's envelope is wrapped in one", async () => {
     const { exitCode, error } = await cli("get", "gateway");
     expect(exitCode).toBe(1);
-    expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}' } });
+    expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}', status: 503, requestId: "req-gateway" } });
   });
 
   test("a path cannot leave the base URL", async () => {
@@ -254,6 +271,44 @@ describe("requests", () => {
     dropping.stop(true);
     expect(json).toEqual({ items: [] });
     expect(connections).toBe(3);
+  }, 10_000);
+
+  test("a connection dropped before a write response is not retried", async () => {
+    let connections = 0;
+    const dropping = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open: () => void connections++,
+        data(socket) {
+          socket.end();
+        },
+      },
+    });
+    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, "create-key", "agent", "role=reader");
+    dropping.stop(true);
+    expect(exitCode).toBe(1);
+    expect(error).toMatchObject({ error: { code: "network_error" } });
+    expect(connections).toBe(1);
+  }, 10_000);
+
+  test("an OAuth callback is not retried after a dropped response", async () => {
+    let connections = 0;
+    const dropping = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open: () => void connections++,
+        data(socket) {
+          socket.end();
+        },
+      },
+    });
+    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, "get", "connections/google_health/callback");
+    dropping.stop(true);
+    expect(exitCode).toBe(1);
+    expect(error).toMatchObject({ error: { code: "network_error" } });
+    expect(connections).toBe(1);
   }, 10_000);
 
   test("a URL that is not http or a missing key is a usage error", async () => {
