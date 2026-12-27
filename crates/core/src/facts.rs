@@ -364,13 +364,22 @@ impl Normalized {
     /// Gives every requested day its facts. Facts of other days are dropped, because the answer is complete
     /// only for the days it was requested for.
     ///
-    /// Refuses an answer with items of which none could be read. Then its format has changed, and what is stored
-    /// is better than nothing.
+    /// Refuses an answer with any unreadable item. A day is replaced as a whole, so storing a partial answer would
+    /// delete facts that the provider failed to return.
     pub fn by_day(days: RangeInclusive<NaiveDate>, mut reading: Reading) -> Result<Self, String> {
-        if let (true, true, Some(first)) =
-            (reading.facts.is_empty(), reading.unreadable > 0, reading.skipped.first())
-        {
-            return Err(format!("none of {} items could be read: {}", reading.skipped.len(), first.reason));
+        if reading.unreadable > 0 {
+            let first =
+                reading.skipped.first().map_or("an item could not be read", |item| item.reason.as_str());
+            let count = reading.unreadable;
+            let readable = reading.facts.len();
+            let readable_word = if readable != 1 { "items" } else { "item" };
+            let unreadable_word = if count != 1 { "items" } else { "item" };
+            let summary = if readable == 0 {
+                format!("none of {count} items could be read")
+            } else {
+                format!("{readable} {readable_word} could be read, but {count} {unreadable_word} could not")
+            };
+            return Err(format!("{summary}: {first}"));
         }
         name_documents(&mut reading.facts);
         keep_last_versions(&mut reading.facts);
@@ -564,6 +573,16 @@ mod tests {
         reading.skip(None, "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
         assert_eq!(refusal, "none of 1 items could be read: has no value");
+    }
+
+    #[test]
+    fn a_partial_answer_is_refused_before_it_can_replace_a_day() {
+        let today = day("2026-01-02")..=day("2026-01-02");
+        let mut reading = Reading::default();
+        reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 60.0));
+        reading.skip(Some("broken"), "has no value");
+        let refusal = Normalized::by_day(today, reading).expect_err("refused");
+        assert_eq!(refusal, "1 item could be read, but 1 item could not: has no value");
     }
 
     #[test]
