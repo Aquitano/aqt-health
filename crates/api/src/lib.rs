@@ -26,9 +26,6 @@ mod routes;
 /// Answers without a key.
 pub const HEALTH_PATH: &str = "/health";
 
-/// A database-backed readiness check without a key.
-pub const READY_PATH: &str = "/ready";
-
 #[derive(Debug, Clone, Copy)]
 pub struct ApiSettings {
     /// The largest push in bytes.
