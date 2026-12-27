@@ -32,7 +32,7 @@ bun run build && install -D dist/aqt-health ~/.local/bin/aqt-health
 aqt-health login https://health.tailnet.ts.net   # asks for a key once and remembers it
 ```
 
-The key can be the server's `AQT_HEALTH_OWNER_KEY` or one of `create-key` with the role `reader` or `owner`. Agents and scripts can set `AQT_HEALTH_URL` and `AQT_HEALTH_API_KEY` instead, which count more than the login.
+The key can be the server's `AQT_HEALTH_OWNER_KEY` or one of `create-key` with the role `owner`. One with the role `reader` is enough to read, but not to pair a phone, sync or manage keys. Agents and scripts can set `AQT_HEALTH_URL` and `AQT_HEALTH_API_KEY` instead, which count more than the login.
 
 ## Reading
 
@@ -97,7 +97,7 @@ ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug   # app/build/outputs/apk/deb
 Build every version on the same machine, because Android only updates an app that is signed with the same debug key.
 
 1. Give the server an HTTPS address that the phone reaches, for example with `tailscale serve --bg 8080`.
-2. Run `aqt-health connect` on your computer. It makes a key that can only send records, and shows it with the address as a QR code. If the CLI reaches the server in another way than the phone, add `url=https://...`.
+2. Run `aqt-health connect` on your computer, logged in with an owner key. It makes a key that can only send records, and shows it with the address as a QR code. If the CLI reaches the server in another way than the phone, add `url=https://...`.
 3. Tap Scan QR code in the app. The app checks the address and the key, and the CLI says when the phone is connected.
 4. Allow access to every type, to background reads and to data older than 30 days.
 

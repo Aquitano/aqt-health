@@ -162,12 +162,14 @@ describe("login", () => {
     expect(await run(["days"], env, recording().io)).toBe(0);
   });
 
-  test("a saved key is not sent to another server", async () => {
+  test("a saved login and the environment never mix a key with another server", async () => {
     const before = seen.length;
+    // Without a URL, a key of the environment is for localhost.
+    expect(await run(["days"], { ...env, AQT_HEALTH_API_KEY: "other-key" }, recording().io)).toBe(1);
     const other = recording();
     expect(await run(["days"], { ...env, AQT_HEALTH_URL: new URL("other/", server.url).href }, other.io)).toBe(2);
     expect(seen.length).toBe(before);
-  });
+  }, 10_000);
 });
 
 describe("in a terminal", () => {
@@ -177,7 +179,7 @@ describe("in a terminal", () => {
     const { io, output } = recording({ isTerminal: true });
     expect(await run(["connect", "url=https://health.example.org/base"], env, io)).toBe(0);
     expect(seen.findLast(({ method }) => method === "POST")).toMatchObject({ path: "/keys", body: { name: "phone-2", role: "ingest" } });
-    expect(output.stdout).toContain("▀");
+    expect(output.stderr).toContain("▀");
     expect(output.stdout).toContain("Connected as phone-2");
   });
 

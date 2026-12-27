@@ -236,10 +236,10 @@ function serverUrl(url: string, name: string): Result<URL> {
 const configOf = (baseUrl: URL, apiKey: string): Config => ({ baseUrl, basePath: baseUrl.pathname.replace(/\/$/, ""), apiKey });
 
 async function readConfig(env: Env): Promise<Result<Config>> {
-  const saved = env.AQT_HEALTH_URL && env.AQT_HEALTH_API_KEY ? undefined : await readSaved(env);
+  // A key of the environment never goes to the saved server, and a saved key only to the server it was saved for.
+  const saved = env.AQT_HEALTH_API_KEY ? undefined : await readSaved(env);
   const baseUrl = serverUrl(env.AQT_HEALTH_URL ?? saved?.url ?? DEFAULT_URL, "AQT_HEALTH_URL");
   if (!baseUrl.ok) return baseUrl;
-  // A saved key only goes to the server it was saved for.
   const apiKey = env.AQT_HEALTH_API_KEY || (saved?.url === baseUrl.value.href ? saved.apiKey : undefined);
   if (!apiKey) return usageError(`There is no key for ${baseUrl.value.href}. Run aqt-health login <url>, or set AQT_HEALTH_URL and AQT_HEALTH_API_KEY.`);
   return ok(configOf(baseUrl.value, apiKey));
@@ -426,7 +426,8 @@ async function pairPhone({ config, fields: { name = "phone", url, ...unknown }, 
   const issued = IssuedKey(created.value);
   if (issued instanceof type.errors) return requestError("invalid_response", "The server did not return the key");
 
-  io.out(`${qrCode(pairingCode(address.value.href, issued.key))}
+  // Not on stdout, which only gets the result.
+  io.err(`${qrCode(pairingCode(address.value.href, issued.key))}
 
 In the AQT Health Sync app, tap "Scan QR code". The app is at https://github.com/Aquitano/aqt-health/releases
 The phone has to reach ${address.value.origin}, so turn Tailscale on if that is a tailnet address.

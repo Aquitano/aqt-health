@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type } from "arktype";
@@ -23,8 +23,8 @@ export async function readSaved(env: Env): Promise<typeof Saved.infer | undefine
 export async function save(env: Env, login: typeof Saved.infer): Promise<void> {
   const path = savedPath(env);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  // The mode only counts for a new file, so an existing one is closed before the key is in it.
-  await Bun.write(path, "", { mode: 0o600 });
-  await chmod(path, 0o600);
-  await Bun.write(path, `${JSON.stringify(login, null, 2)}\n`);
+  // Renamed when it is complete, so a write that fails leaves the old login.
+  const draft = `${path}.${process.pid}`;
+  await writeFile(draft, `${JSON.stringify(login, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  await rename(draft, path);
 }

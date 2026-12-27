@@ -6,13 +6,13 @@ import { type } from "arktype";
 export type Show = (value: unknown) => string | undefined;
 
 const Source = type({ provider: "string", account: "string" });
-const Value = type({ metric: "string", "date?": "string", unit: "string", value: "number", "usual?": "number", "min?": "number", "max?": "number", source: Source });
+const Value = type({ metric: "string", "date?": "string", unit: "string", value: "number", "usual?": "number", "min?": "number", "max?": "number", "segment?": "string", source: Source });
 const Night = type({
   date: "string",
   start: "string",
   end: "string",
   isMain: "boolean",
-  "summary?": { asleepSeconds: "number", "deepSeconds?": "number", "remSeconds?": "number", "awakeSeconds?": "number" },
+  "summary?": { "asleepSeconds?": "number", "deepSeconds?": "number", "remSeconds?": "number", "awakeSeconds?": "number" },
 });
 const Workout = type({ title: "string", start: "string", end: "string" });
 
@@ -48,6 +48,9 @@ function amount(value: number, unit: string): string {
 const names: Readonly<Record<string, string>> = { nightly_hrv_rmssd: "HRV at night", vo2_max: "VO2 max" };
 const nameOf = (metric: string) => names[metric] ?? metric.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
+/** The part of the body that a value is about, such as the left arm. */
+const segment = (value: { segment?: string }) => (value.segment ? value.segment.replaceAll("_", " ") : "");
+
 /** Lines up columns, and leaves out those that are empty in every row. */
 function table(header: string[], rows: string[][], right: number[] = []): string {
   const used = header.flatMap((_, column) => (rows.some((row) => row[column]) ? [column] : []));
@@ -73,10 +76,13 @@ const showing =
     return known instanceof type.errors ? undefined : show(known);
   };
 
+/** The server leaves the length out when the provider sent an impossible one. */
+const asleep = (summary: (typeof Night.infer)["summary"]) => (summary?.asleepSeconds === undefined ? "" : duration(summary.asleepSeconds));
+
 const nightRow = ({ date, start, end, summary }: typeof Night.infer) => [
   weekday(date),
   `${time(start)} to ${time(end)}`,
-  summary ? duration(summary.asleepSeconds) : "",
+  asleep(summary),
   summary?.deepSeconds === undefined ? "" : duration(summary.deepSeconds),
   summary?.remSeconds === undefined ? "" : duration(summary.remSeconds),
 ];
@@ -97,10 +103,8 @@ export const brief = showing(
     "workouts?": Workout.array(),
   }),
   ({ date, sleep, recovery, activity, workouts = [] }) => {
-    const summary = sleep?.session.summary;
-    const night = summary
-      ? [["Asleep", duration(summary.asleepSeconds), usual(summary.asleepSeconds, sleep?.usualAsleepSeconds, "s")]]
-      : [];
+    const seconds = sleep?.session.summary?.asleepSeconds;
+    const night = seconds === undefined ? [] : [["Asleep", duration(seconds), usual(seconds, sleep?.usualAsleepSeconds, "s")]];
     const row = ({ metric, value, usual: usually, unit }: typeof Value.infer) => [nameOf(metric), amount(value, unit), usual(value, usually, unit)];
     // The newest value of the last three days counts, so it can be older than the night.
     const recovered = (value: typeof Value.infer) => {
@@ -127,12 +131,12 @@ export const day = showing(
     const rows = [
       ...sleep.map(({ start, end, isMain, summary }) => [
         isMain ? "Sleep" : "Nap",
-        summary ? duration(summary.asleepSeconds) : "",
+        asleep(summary),
         dim(`${time(start)} to ${time(end)}`),
       ]),
-      ...metrics.map(({ metric, unit, value, min, max, source }) => {
+      ...metrics.map(({ metric, unit, value, min, max, source, ...rest }) => {
         const range = min !== undefined && max !== undefined && min !== max ? `${amount(min, unit)} to ${amount(max, unit)}, ` : "";
-        return [nameOf(metric), amount(value, unit), dim(`${range}${plain(source.provider)}`)];
+        return [[nameOf(metric), segment(rest)].filter(Boolean).join(", "), amount(value, unit), dim(`${range}${plain(source.provider)}`)];
       }),
       ...workouts.map(({ title, start, end }) => [plain(title), duration((Date.parse(end) - Date.parse(start)) / 1000), dim(`at ${time(start)}`)]),
     ];
@@ -180,7 +184,7 @@ export const workouts = showing(type({ items: type({ id: "string", title: "strin
 );
 
 const BAR = 32;
-const Point = type({ "date?": "string", "at?": "string", value: "number" });
+const Point = type({ "date?": "string", "at?": "string", "segment?": "string", value: "number" });
 export const metric = showing(
   type({ metric: "string", unit: "string", aggregate: "string", resolution: "string", points: Point.array() }),
   ({ metric: code, unit, aggregate, resolution, points }) => {
@@ -199,7 +203,7 @@ export const metric = showing(
       if (date) return resolution === "day" ? weekday(date) : date;
       return at ? `${new Date(at).toLocaleDateString("en-CA")} ${time(at)}` : "";
     };
-    return `${title}\n\n${table(["", "", ""], points.map((point) => [when(point), amount(point.value, unit), mark(point.value)]), [1])}`;
+    return `${title}\n\n${table(["", "", "", ""], points.map((point) => [when(point), segment(point), amount(point.value, unit), mark(point.value)]), [2])}`;
   },
 );
 
