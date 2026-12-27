@@ -110,7 +110,6 @@ fn describe_error(status: &str) -> Option<&'static str> {
         "413" => "Request body exceeds the configured size limit",
         "500" => "Unexpected server error",
         "502" => "Upstream provider request failed",
-        "503" => "The server is not ready",
         _ => return None,
     })
 }
