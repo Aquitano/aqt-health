@@ -232,16 +232,14 @@ async fn a_document_stays_while_its_new_version_cannot_be_read(pool: PgPool) {
         if let Some(key) = unread {
             reading.skip(Some(key), "it has no time");
         }
-        Normalized::by_day(today..=today, reading).unwrap()
+        Normalized::by_day(today..=today, reading)
     };
-    store(&pool, &stream, answer(&["a", "b", "c"], None).updates).await;
-    let mut tx = begin_write(&pool).await.unwrap();
-    let batch = sqlx::query_scalar("SELECT max(id) FROM batches").fetch_one(&mut *tx).await.unwrap();
-    apply(&mut tx, provenance(&stream, batch, false), answer(&["a"], Some("b"))).await.unwrap();
-    tx.commit().await.unwrap();
+    store(&pool, &stream, answer(&["a", "b", "c"], None).unwrap().updates).await;
+    let refusal = answer(&["a"], Some("b")).expect_err("partial answers must be refused");
+    assert_eq!(refusal, "1 item could be read, but 1 item could not: it has no time");
     let keys: Vec<String> =
         sqlx::query_scalar("SELECT key FROM documents ORDER BY key").fetch_all(&pool).await.unwrap();
-    assert_eq!(keys, ["a", "b"]);
+    assert_eq!(keys, ["a", "b", "c"]);
 }
 
 #[sqlx::test]
