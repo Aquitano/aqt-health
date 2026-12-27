@@ -357,7 +357,22 @@ impl Engine {
             let mut is_new = false;
             if !is_done {
                 let is_continuous = unreadable.is_none();
-                match self.run_request(session, provider, plan, request, is_continuous, report).await {
+                let result = match self
+                    .run_request(session, provider, plan, request, is_continuous, report)
+                    .await
+                {
+                    Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
+                        match request {
+                            Request::Days(first, last) if first < last => {
+                                self.retry_days(session, provider, plan, *first, *last, is_continuous, report)
+                                    .await
+                            }
+                            _ => Err(Failure::Provider(error)),
+                        }
+                    }
+                    result => result,
+                };
+                match result {
                     // The other days may be fine, and the next sync starts at this one again.
                     Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
                         if let (Request::Days(first, _), true) = (request, plan.continues && is_continuous) {
@@ -375,6 +390,35 @@ impl Engine {
             syncs::count_completed(&self.pool, sync.id, is_new).await?;
         }
         unreadable.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// A bad item can make a multi-day answer incomplete without telling us its day. Retry each day so the good
+    /// ones still make progress while the bad day remains pending.
+    async fn retry_days(
+        &self,
+        session: &mut Session,
+        provider: &Arc<dyn Provider>,
+        plan: &Plan,
+        first: NaiveDate,
+        last: NaiveDate,
+        mut is_continuous: bool,
+        report: &mut StreamReport,
+    ) -> Result<(), Failure> {
+        let mut day = first;
+        let mut unreadable = None;
+        while day <= last {
+            let request = Request::Days(day, day);
+            match self.run_request(session, provider, plan, &request, is_continuous, report).await {
+                Ok(()) => {}
+                Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
+                    is_continuous = false;
+                    unreadable.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+            day += TimeDelta::days(1);
+        }
+        unreadable.map_or(Ok(()), |error| Err(Failure::Provider(error)))
     }
 
     async fn run_request(
