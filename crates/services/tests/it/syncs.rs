@@ -204,16 +204,26 @@ async fn an_unreadable_batch_stays_retryable_until_a_later_normalizer_can_read_i
     let fake = Arc::new(Fake::default());
     fake.set_steps("2026-04-10", 800);
     let server = start_with(pool.clone(), Arc::clone(&fake)).await;
-    sqlx::query("UPDATE batches SET normalizer_version = 0").execute(&pool).await.unwrap();
+    let steps_batches =
+        server.count("batches WHERE stream_id = (SELECT id FROM streams WHERE code = 'steps')").await;
+    sqlx::query(
+        "UPDATE batches SET normalizer_version = 0 WHERE stream_id = (SELECT id FROM streams WHERE code = 'steps')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    fake.set_steps("2026-04-10", "many");
+    fake.fail_normalize(true);
     let unreadable = start_with(pool.clone(), Arc::clone(&fake)).await;
     assert_eq!(unreadable.steps().await, [(day("2026-04-10"), 800.0)]);
-    assert_eq!(unreadable.count("batches WHERE normalizer_version = 0").await, 1);
+    assert_eq!(
+        unreadable.count("batches WHERE normalizer_version = 0 AND stream_id = (SELECT id FROM streams WHERE code = 'steps')").await,
+        steps_batches
+    );
 
-    fake.set_steps("2026-04-10", 900);
+    fake.fail_normalize(false);
     let readable = start_with(pool, fake).await;
-    assert_eq!(readable.steps().await, [(day("2026-04-10"), 900.0)]);
+    assert_eq!(readable.steps().await, [(day("2026-04-10"), 800.0)]);
     assert_eq!(readable.count("batches WHERE normalizer_version = 0").await, 0);
     drop(server);
 }

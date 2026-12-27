@@ -28,6 +28,7 @@ struct State {
     requests: Vec<(String, Request)>,
     steps: Vec<(NaiveDate, Value)>,
     failure: Option<(&'static str, ErrorKind)>,
+    normalize_failure: bool,
 }
 
 impl Fake {
@@ -47,6 +48,10 @@ impl Fake {
     /// Lets a stream fail from now on, or no stream at all.
     pub fn fail(&self, failure: Option<(&'static str, ErrorKind)>) {
         self.0.lock().unwrap().failure = failure;
+    }
+
+    pub fn fail_normalize(&self, failing: bool) {
+        self.0.lock().unwrap().normalize_failure = failing;
     }
 
     /// What was asked for one stream since the last call.
@@ -88,6 +93,9 @@ impl Provider for Fake {
     }
 
     fn normalize(&self, _: &str, answer: &Answer) -> Result<Normalized, ProviderError> {
+        if self.0.lock().unwrap().normalize_failure {
+            return Err(ProviderError::invalid_answer("the test normalizer failed"));
+        }
         let Request::Days(first, last) = answer.request else { panic!("only days are requested") };
         let mut reading = Reading::default();
         for day in serde_json::from_str::<Vec<Value>>(answer.pages[0].body.get()).unwrap() {
