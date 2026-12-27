@@ -318,6 +318,7 @@ pub struct Reading {
     pub skipped: Vec<Skipped>,
     /// How many of the skipped items were not what was expected.
     pub unreadable: usize,
+    first_unreadable: Option<String>,
 }
 
 /// An item of an answer that gave no fact.
@@ -346,6 +347,10 @@ impl Reading {
     }
 
     pub fn skip(&mut self, key: Option<&str>, reason: impl Into<String>) {
+        let reason = reason.into();
+        if self.first_unreadable.is_none() {
+            self.first_unreadable = Some(reason.clone());
+        }
         self.unreadable += 1;
         self.skipped.push(Skipped::new(key, reason));
     }
@@ -368,8 +373,7 @@ impl Normalized {
     /// delete facts that the provider failed to return.
     pub fn by_day(days: RangeInclusive<NaiveDate>, mut reading: Reading) -> Result<Self, String> {
         if reading.unreadable > 0 {
-            let first =
-                reading.skipped.first().map_or("an item could not be read", |item| item.reason.as_str());
+            let first = reading.first_unreadable.as_deref().unwrap_or("an item could not be read");
             let count = reading.unreadable;
             let readable = reading.facts.len();
             let readable_word = if readable != 1 { "items" } else { "item" };
@@ -583,6 +587,16 @@ mod tests {
         reading.skip(Some("broken"), "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
         assert_eq!(refusal, "1 item could be read, but 1 item could not: has no value");
+    }
+
+    #[test]
+    fn a_refusal_names_the_unreadable_item_after_an_out_of_range_one() {
+        let today = day("2026-01-02")..=day("2026-01-02");
+        let mut reading = Reading::default();
+        reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 12.0));
+        reading.skip(None, "has no value");
+        let refusal = Normalized::by_day(today, reading).expect_err("refused");
+        assert_eq!(refusal, "none of 1 items could be read: has no value");
     }
 
     #[test]
