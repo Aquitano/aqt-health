@@ -1,4 +1,5 @@
 use utoipa::openapi::path::{Operation, PathItem};
+use utoipa::openapi::schema::{Object, Schema, Type};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::openapi::{Content, OpenApi, Ref, RefOr, Response};
 use utoipa::{Modify, OpenApi as _};
@@ -85,6 +86,18 @@ pub fn complete(document: &mut OpenApi) {
             }
         }
     }
+    if let Some(path) = document.paths.paths.get_mut("/connections/{provider}/callback")
+        && let Some(operation) = path.get.as_mut()
+    {
+        for status in ["200", "400", "404", "409", "500", "502"] {
+            if let Some(RefOr::T(response)) = operation.responses.responses.get_mut(status) {
+                response.content.insert(
+                    "text/html".to_owned(),
+                    Content::new(Some(Schema::Object(Object::with_type(Type::String)))).into(),
+                );
+            }
+        }
+    }
 }
 
 fn describe_error(status: &str) -> Option<&'static str> {
@@ -97,6 +110,7 @@ fn describe_error(status: &str) -> Option<&'static str> {
         "413" => "Request body exceeds the configured size limit",
         "500" => "Unexpected server error",
         "502" => "Upstream provider request failed",
+        "503" => "The server is not ready",
         _ => return None,
     })
 }
