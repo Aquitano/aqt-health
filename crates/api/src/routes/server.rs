@@ -18,7 +18,7 @@ use crate::extract::{JsonBody, Path};
 use crate::openapi::SERVER;
 
 pub fn public() -> OpenApiRouter<Arc<App>> {
-    OpenApiRouter::new().routes(routes!(get_health)).routes(routes!(get_ready))
+    OpenApiRouter::new().routes(routes!(get_health))
 }
 
 pub fn managed() -> OpenApiRouter<Arc<App>> {
@@ -40,16 +40,6 @@ struct Health {
 )]
 async fn get_health(State(app): State<Arc<App>>) -> Json<Health> {
     Json(Health { status: "ok", version: env!("CARGO_PKG_VERSION"), time: app.clock.now() })
-}
-
-/// Whether the server and its database are ready to answer requests
-#[utoipa::path(
-    get, path = crate::READY_PATH, tag = SERVER, security(()),
-    responses((status = 200, body = Health), (status = 503)),
-)]
-async fn get_ready(State(app): State<Arc<App>>) -> Result<Json<Health>, ApiError> {
-    sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&app.pool).await.map_err(ApiError::not_ready)?;
-    Ok(Json(Health { status: "ready", version: env!("CARGO_PKG_VERSION"), time: app.clock.now() }))
 }
 
 /// Every API key, without the keys themselves
