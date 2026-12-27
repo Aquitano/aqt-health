@@ -56,6 +56,11 @@ const server = Bun.serve({
           { error: { code: "invalid_request", message: "The request is invalid", requestId: "req-validation", details: [{ field: "first", code: "invalid_format", message: "must be a date" }] } },
           { status: 400, headers: { "x-request-id": "req-validation" } },
         );
+      case "/validation-header":
+        return Response.json(
+          { error: { code: "invalid_request", message: "The request is invalid", details: [{ field: "first", code: "invalid_format", message: "must be a date" }] } },
+          { status: 400, headers: { "x-request-id": "req-validation-header" } },
+        );
       case "/openapi":
         return Response.json({
           paths: {
@@ -258,6 +263,15 @@ describe("requests", () => {
         code: "invalid_request",
         message: "The request is invalid",
         requestId: "req-validation",
+        status: 400,
+        details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
+      },
+    });
+    expect((await cli("get", "validation-header")).error).toEqual({
+      error: {
+        code: "invalid_request",
+        message: "The request is invalid",
+        requestId: "req-validation-header",
         status: 400,
         details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
       },
