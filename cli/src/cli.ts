@@ -279,8 +279,8 @@ function parseJson(text: string): unknown {
   }
 }
 
-const isDroppedConnection = (error: unknown) =>
-  error instanceof Error && "code" in error && (error.code === "ECONNRESET" || error.code === "ECONNREFUSED");
+const connectionCode = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 
 // A socket-activated server stops its proxy 0.2 to 1.5s after the app exits when idle (measured
 // under load), and a request that lands in between is dropped. Two retries 2s apart cover a gap of
@@ -288,13 +288,18 @@ const isDroppedConnection = (error: unknown) =>
 const RECONNECT_DELAY_MS = 2_000;
 const RECONNECT_RETRIES = 2;
 
-async function fetchReconnecting(url: URL, init: RequestInit, retriesLeft = RECONNECT_RETRIES): Promise<Response> {
+async function fetchReconnecting(
+  url: URL,
+  init: RequestInit,
+  shouldRetry: (error: unknown) => boolean,
+  retriesLeft = RECONNECT_RETRIES,
+): Promise<Response> {
   try {
     return await fetch(url, init);
   } catch (error) {
-    if (retriesLeft === 0 || !isDroppedConnection(error)) throw error;
+    if (retriesLeft === 0 || !shouldRetry(error)) throw error;
     await Bun.sleep(RECONNECT_DELAY_MS);
-    return fetchReconnecting(url, init, retriesLeft - 1);
+    return fetchReconnecting(url, init, shouldRetry, retriesLeft - 1);
   }
 }
 
@@ -303,6 +308,10 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
     requestError("network_error", `Could not reach ${url.pathname} on ${url.origin}: ${String(error)}`);
   let response: Response;
   try {
+    const shouldRetry = (error: unknown) => {
+      const code = connectionCode(error);
+      return code === "ECONNREFUSED" || (method === "GET" && !url.pathname.endsWith("/callback") && code === "ECONNRESET");
+    };
     response = await fetchReconnecting(url, {
       method,
       ...(body !== undefined && { body }),
@@ -313,7 +322,7 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
       },
       // A followed redirect could carry the API key somewhere else.
       redirect: "manual",
-    }, method === "GET" && !url.pathname.endsWith("/callback") ? RECONNECT_RETRIES : 0);
+    }, shouldRetry);
   } catch (error) {
     return networkError(error);
   }
