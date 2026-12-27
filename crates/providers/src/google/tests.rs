@@ -9,6 +9,10 @@ use crate::testing::{
 };
 
 fn normalize(stream: &str, points: &Value) -> Normalized {
+    normalize_result(stream, points).unwrap()
+}
+
+fn normalize_result(stream: &str, points: &Value) -> Result<Normalized, ProviderError> {
     let settings = OAuthSettings {
         client_id: String::new(),
         client_secret: String::new(),
@@ -19,7 +23,7 @@ fn normalize(stream: &str, points: &Value) -> Normalized {
     let google = Google::new(client(), "", settings);
     let field = if stream.ends_with(types::DAILY) { "rollupDataPoints" } else { "dataPoints" };
     let answer = answer(request_days("2026-04-01", "2026-04-01"), [json!({ field: points })]);
-    google.normalize(stream, &answer).unwrap()
+    google.normalize(stream, &answer)
 }
 
 fn interval(start: &str, end: &str) -> Value {
@@ -79,16 +83,15 @@ fn the_time_of_a_point_decides_what_kind_of_fact_it_is() {
 #[test]
 fn a_reading_without_its_value_is_reported() {
     let time = json!({"physicalTime": "2026-04-01T07:00:00Z"});
-    let normalized = normalize(
+    let error = normalize_result(
         "weight",
         &json!([
             {"dataPointName": "users/me/dataTypes/weight/dataPoints/1", "weight": {"sampleTime": time}},
             {"weight": {"sampleTime": time, "weightGrams": 80136.0}},
         ]),
-    );
-    assert_eq!(facts_json(&normalized)[0]["value"], 80.136);
-    assert_eq!(normalized.skipped[0].key.as_deref(), Some("1"));
-    assert_eq!(normalized.skipped[0].reason, "the point has no value");
+    )
+    .expect_err("a partial day must not replace its previous facts");
+    assert!(error.to_string().contains("could be read"));
 }
 
 #[test]
