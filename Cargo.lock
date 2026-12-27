@@ -138,6 +138,7 @@ dependencies = [
  "sqlx",
  "tower",
  "tracing",
+ "url",
  "utoipa",
  "utoipa-axum",
  "uuid",
