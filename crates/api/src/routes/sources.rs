@@ -8,7 +8,8 @@ use aqt_services::sources::{Callback, Connected, ConnectionStarted, SourceUpdate
 use aqt_services::syncs::SyncRequest;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -132,8 +133,77 @@ async fn finish_connection(
     State(app): State<Arc<App>>,
     Path(provider): Path<String>,
     Query(CallbackQuery { code, state, error }): Query<CallbackQuery>,
-) -> Result<Json<Connected>, ApiError> {
-    Ok(Json(app.sources.complete(&provider, Callback { code, state, error }).await?))
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let wants_html = accepts_html(&headers);
+    match app.sources.complete(&provider, Callback { code, state, error }).await {
+        Ok(_connected) if wants_html => Ok(connection_page(StatusCode::OK, true)),
+        Ok(connected) => Ok(Json(connected).into_response()),
+        Err(error) if wants_html => {
+            let error: ApiError = error.into();
+            let status = error.status();
+            error.log();
+            Ok(connection_page(status, false))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn accepts_html(headers: &HeaderMap) -> bool {
+    headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| {
+        accept.split(',').any(|entry| {
+            let mut parts = entry.split(';');
+            let media_type = parts.next().unwrap_or_default().trim();
+            if !media_type.eq_ignore_ascii_case("text/html") {
+                return false;
+            }
+            !parts.any(|parameter| {
+                let Some((name, value)) = parameter.trim().split_once('=') else { return false };
+                name.trim().eq_ignore_ascii_case("q")
+                    && value.trim().parse::<f32>().ok().is_some_and(|quality| quality <= 0.0)
+            })
+        })
+    })
+}
+
+fn connection_page(status: StatusCode, connected: bool) -> Response {
+    let body = if connected {
+        "<!doctype html><meta charset=\"utf-8\"><title>Connected</title><h1>Connected</h1><p>You can close this tab and return to aqt-health.</p>"
+    } else {
+        "<!doctype html><meta charset=\"utf-8\"><title>Connection failed</title><h1>Connection failed</h1><p>Return to aqt-health and try connecting again.</p>"
+    };
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::accepts_html;
+
+    #[test]
+    fn accepts_only_a_positive_text_html_media_type() {
+        let accepts = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("accept", HeaderValue::from_str(value).unwrap());
+            accepts_html(&headers)
+        };
+
+        assert!(accepts("application/json, text/html"));
+        assert!(accepts("TEXT/HTML; q=0.5"));
+        assert!(!accepts("text/html; q=0"));
+        assert!(!accepts("text/html; Q=0.0"));
+        assert!(!accepts("text/htmlish"));
+    }
 }
 
 #[derive(Deserialize, IntoParams)]
