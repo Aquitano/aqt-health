@@ -78,11 +78,6 @@ impl ApiError {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
     }
 
-    pub fn not_ready(cause: sqlx::Error) -> Self {
-        let error = Self::new(StatusCode::SERVICE_UNAVAILABLE, "not_ready", "The server is not ready");
-        Self { cause: Some(Box::new(Error::Database(cause))), ..error }
-    }
-
     pub(crate) fn status(&self) -> StatusCode {
         self.status
     }
