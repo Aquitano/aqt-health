@@ -318,7 +318,8 @@ pub struct Reading {
     pub skipped: Vec<Skipped>,
     /// How many of the skipped items were not what was expected.
     pub unreadable: usize,
-    first_unreadable: Option<String>,
+    /// The first reason recorded by [`Self::skip`].
+    pub first_unreadable: Option<String>,
 }
 
 /// An item of an answer that gave no fact.
