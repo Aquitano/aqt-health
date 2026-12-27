@@ -51,6 +51,11 @@ const server = Bun.serve({
         return Response.redirect("/target", 302);
       case "/gateway":
         return Response.json({ message: "Service unavailable" }, { status: 503, headers: { "x-request-id": "req-gateway" } });
+      case "/validation":
+        return Response.json(
+          { error: { code: "invalid_request", message: "The request is invalid", requestId: "req-validation", details: [{ field: "first", code: "invalid_format", message: "must be a date" }] } },
+          { status: 400, headers: { "x-request-id": "req-validation" } },
+        );
       case "/openapi":
         return Response.json({
           paths: {
@@ -245,6 +250,18 @@ describe("requests", () => {
     const { exitCode, error } = await cli("get", "gateway");
     expect(exitCode).toBe(1);
     expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}', status: 503, requestId: "req-gateway" } });
+  });
+
+  test("an API error keeps its machine-readable fields", async () => {
+    expect((await cli("get", "validation")).error).toEqual({
+      error: {
+        code: "invalid_request",
+        message: "The request is invalid",
+        requestId: "req-validation",
+        status: 400,
+        details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
+      },
+    });
   });
 
   test("a path cannot leave the base URL", async () => {
