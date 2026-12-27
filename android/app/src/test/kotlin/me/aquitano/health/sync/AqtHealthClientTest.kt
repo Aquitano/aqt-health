@@ -70,4 +70,22 @@ class AqtHealthClientTest {
                 assertEquals("The request is invalid. source is a provider that the server syncs itself", refused.summary)
             }
         }
+
+    @Test
+    fun `a check tells a working key from a wrong one and from another server`() =
+        runTest {
+            MockWebServer().use { server ->
+                val invalidBody = """{"error":{"code":"invalid_request","message":"The request is invalid","requestId":"7","details":[]}}"""
+                val unknownKey = """{"error":{"code":"unauthorized","message":"The API key is not valid","requestId":"8"}}"""
+                server.enqueue(MockResponse.Builder().code(400).body(invalidBody).build())
+                server.enqueue(MockResponse.Builder().code(401).body(unknownKey).build())
+                server.enqueue(MockResponse.Builder().code(400).body("<html>nginx</html>").build())
+                server.start()
+                val client = AqtHealthClient(server.url("/"), "secret")
+
+                assertNull(client.problem())
+                assertEquals("The server does not know this key. Make a new code.", client.problem())
+                assertEquals("${server.hostName} does not answer like an AQT Health server (HTTP 400).", client.problem())
+            }
+        }
 }
