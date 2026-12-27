@@ -198,3 +198,22 @@ async fn a_new_version_of_the_normalizers_reads_the_log_again(pool: PgPool) {
     assert_eq!(restarted.steps().await, [(day("2026-04-10"), 800.0)]);
     assert_eq!(restarted.count("batches WHERE normalizer_version = 0").await, 0);
 }
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn an_unreadable_batch_stays_retryable_until_a_later_normalizer_can_read_it(pool: PgPool) {
+    let fake = Arc::new(Fake::default());
+    fake.set_steps("2026-04-10", 800);
+    let server = start_with(pool.clone(), Arc::clone(&fake)).await;
+    sqlx::query("UPDATE batches SET normalizer_version = 0").execute(&pool).await.unwrap();
+
+    fake.set_steps("2026-04-10", "many");
+    let unreadable = start_with(pool.clone(), Arc::clone(&fake)).await;
+    assert_eq!(unreadable.steps().await, [(day("2026-04-10"), 800.0)]);
+    assert_eq!(unreadable.count("batches WHERE normalizer_version = 0").await, 1);
+
+    fake.set_steps("2026-04-10", 900);
+    let readable = start_with(pool, fake).await;
+    assert_eq!(readable.steps().await, [(day("2026-04-10"), 900.0)]);
+    assert_eq!(readable.count("batches WHERE normalizer_version = 0").await, 0);
+    drop(server);
+}
