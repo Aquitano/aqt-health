@@ -111,7 +111,7 @@ const groups: Record<string, Record<string, Command>> = {
       usage: "[provider] [name=phone] [url=]",
       about: "Pair a phone with a QR code, or get the page that connects an account of a provider",
       show: show.connect,
-      run: (call) => (call.argument === undefined ? pairPhone(call) : send(call.config, "POST", `connections/${encodeURIComponent(call.argument)}`)),
+      run: (call) => (call.argument === undefined ? pairPhone(call) : connectProvider(call)),
     },
     disconnect: {
       usage: "<source>",
@@ -143,7 +143,10 @@ const groups: Record<string, Record<string, Command>> = {
     "create-key": {
       usage: "<name> role=<reader|ingest|owner>",
       about: "Create a key, which is shown once",
-      run: ({ config, argument, fields }) => send(config, "POST", "keys", { name: argument, ...fields }),
+      run: ({ config, argument, fields }) => {
+        const key = newKey(argument, fields);
+        return key.ok ? send(config, "POST", "keys", key.value) : Promise.resolve(key);
+      },
     },
     "revoke-key": {
       usage: "<id>",
@@ -310,7 +313,7 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
       },
       // A followed redirect could carry the API key somewhere else.
       redirect: "manual",
-    });
+    }, method === "GET" && !url.pathname.endsWith("/callback") ? RECONNECT_RETRIES : 0);
   } catch (error) {
     return networkError(error);
   }
@@ -330,14 +333,31 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
   if (!response.ok) {
     const apiError = ApiError(json);
     const isApiError = !(apiError instanceof type.errors);
-    const fallback = { error: { code: `http_${response.status}`, message: text || response.statusText } };
-    return { ok: false, failure: { exitCode: 1, body: isApiError ? apiError : fallback } };
+    const requestId = response.headers.get("x-request-id") ?? undefined;
+    const body = isApiError
+      ? {
+          ...apiError,
+          error: {
+            ...apiError.error,
+            status: response.status,
+            ...(apiError.error.requestId === undefined && requestId !== undefined && { requestId }),
+          },
+        }
+      : {
+          error: {
+            code: `http_${response.status}`,
+            message: text || response.statusText,
+            status: response.status,
+            ...(requestId !== undefined && { requestId }),
+          },
+        };
+    return { ok: false, failure: { exitCode: 1, body } };
   }
   if (json === undefined) return requestError("invalid_response", `${url.pathname} did not return JSON`);
   return ok(json);
 }
 
-const ApiError = type({ error: { code: "string", message: "string" } });
+const ApiError = type({ error: { code: "string", message: "string", "requestId?": "string", "details?": "unknown" } });
 const Page = type({ items: "unknown[]", "next?": "number" });
 
 async function read(config: Config, path: string, fields: Fields, { all, maxItems }: Flags): Promise<Result<unknown>> {
@@ -450,16 +470,49 @@ function sourceUpdate({ syncEnabled, cadenceMinutes, lookbackDays, enable, disab
   const [field] = Object.keys(unknown);
   if (field) return usageError(`configure does not take ${field}`);
   if (syncEnabled !== undefined && !["true", "false"].includes(syncEnabled)) return usageError("syncEnabled must be true or false");
+  const cadence = integerInRange("cadenceMinutes", cadenceMinutes, 15, 10_080);
+  if (!cadence.ok) return cadence;
+  const lookback = integerInRange("lookbackDays", lookbackDays, 1, 90);
+  if (!lookback.ok) return lookback;
   const streams = Object.fromEntries([
     ...list(enable ?? "").map((stream) => [stream, true] as const),
     ...list(disable ?? "").map((stream) => [stream, false] as const),
   ]);
   return ok({
     ...(syncEnabled !== undefined && { syncEnabled: syncEnabled === "true" }),
-    ...(cadenceMinutes !== undefined && { cadenceMinutes: Number(cadenceMinutes) }),
-    ...(lookbackDays !== undefined && { lookbackDays: Number(lookbackDays) }),
+    ...(cadence.value !== undefined && { cadenceMinutes: cadence.value }),
+    ...(lookback.value !== undefined && { lookbackDays: lookback.value }),
     streams,
   });
+}
+
+function integerInRange(name: string, value: string | undefined, min: number, max: number): Result<number | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (!/^\d+$/.test(value)) return usageError(`${name} must be a whole number between ${min} and ${max}`);
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= min && number <= max
+    ? ok(number)
+    : usageError(`${name} must be a whole number between ${min} and ${max}`);
+}
+
+function newKey(name: string | undefined, fields: Fields): Result<object> {
+  const [field] = Object.keys(fields).filter((field) => field !== "role");
+  if (field) return usageError(`create-key does not take ${field}`);
+  if (name === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+    return usageError("create-key name must be 1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit");
+  }
+  const role = fields.role;
+  if (role === undefined || !["reader", "ingest", "owner"].includes(role)) {
+    return usageError("create-key needs role=reader, role=ingest or role=owner");
+  }
+  return ok({ name, role });
+}
+
+function connectProvider({ config, argument, fields }: Call): Promise<Result<unknown>> {
+  const [field] = Object.keys(fields);
+  return field
+    ? Promise.resolve(usageError(`connect ${argument ?? "provider"} does not take ${field}`))
+    : send(config, "POST", `connections/${encodeURIComponent(argument ?? "")}`);
 }
 
 const Parameter = type({ name: "string", in: "string", "required?": "boolean", "description?": "string", "schema?": "object" });
