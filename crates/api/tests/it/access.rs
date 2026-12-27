@@ -44,7 +44,7 @@ async fn every_role_reaches_its_own_endpoints_only(pool: PgPool) {
             sendable.push(name);
         }
     }
-    assert_eq!(public, ["GET /connections/1/callback", "GET /health"]);
+    assert_eq!(public, ["GET /connections/1/callback", "GET /health", "GET /ready"]);
     assert_eq!(sendable, ["POST /records"]);
     let private = ["/batches", "/documents", "/keys", "/syncs"];
     assert!(!readable.iter().any(|path| private.iter().any(|start| path.starts_with(start))), "{readable:?}");
