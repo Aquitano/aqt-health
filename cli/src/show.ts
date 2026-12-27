@@ -247,7 +247,7 @@ export const keys = showing(
 export const connect = showing(type({ connected: "string" }).or({ authorizationUrl: "string" }), (result) =>
   "connected" in result
     ? `Connected as ${result.connected}. The first sync sends everything the phone has, and aqt-health sources shows what arrived.`
-    : `Open this page to connect the account:\n${result.authorizationUrl}`,
+    : `Open this page to connect the account:\n${plain(result.authorizationUrl)}`,
 );
 
 export const login = showing(type({ url: "string", saved: "string" }), ({ url, saved }) => `Logged in to ${url}. The key is in ${saved}.\nTry aqt-health brief.`);

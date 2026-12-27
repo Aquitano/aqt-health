@@ -32,7 +32,7 @@ bun run build && install -D dist/aqt-health ~/.local/bin/aqt-health
 aqt-health login https://health.tailnet.ts.net   # asks for a key once and remembers it
 ```
 
-The key can be the server's `AQT_HEALTH_OWNER_KEY` or one of `create-key`. Agents and scripts can set `AQT_HEALTH_URL` and `AQT_HEALTH_API_KEY` instead, which count more than the login.
+The key can be the server's `AQT_HEALTH_OWNER_KEY` or one of `create-key` with the role `reader` or `owner`. Agents and scripts can set `AQT_HEALTH_URL` and `AQT_HEALTH_API_KEY` instead, which count more than the login.
 
 ## Reading
 
