@@ -16,8 +16,8 @@ use opentelemetry::{KeyValue, global};
 use tracing::{Instrument, info, info_span};
 use uuid::Uuid;
 
+use crate::HEALTH_PATH;
 use crate::error::ApiError;
-use crate::{HEALTH_PATH, READY_PATH};
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
@@ -37,7 +37,7 @@ static DURATION: LazyLock<Histogram<f64>> = LazyLock::new(|| {
 /// Docker and systemd poll the health check, so it counts as work neither while it runs nor afterwards.
 pub async fn track(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let is_work = !matches!(request.uri().path(), HEALTH_PATH | READY_PATH);
+    let is_work = request.uri().path() != HEALTH_PATH;
     let request_id = request_id(request.headers());
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
