@@ -44,18 +44,10 @@ async fn every_role_reaches_its_own_endpoints_only(pool: PgPool) {
             sendable.push(name);
         }
     }
-    assert_eq!(public, ["GET /connections/1/callback", "GET /health", "GET /ready"]);
+    assert_eq!(public, ["GET /connections/1/callback", "GET /health"]);
     assert_eq!(sendable, ["POST /records"]);
     let private = ["/batches", "/documents", "/keys", "/syncs"];
     assert!(!readable.iter().any(|path| private.iter().any(|start| path.starts_with(start))), "{readable:?}");
-}
-
-#[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
-async fn readiness_checks_the_database(pool: PgPool) {
-    let server = start(pool).await;
-    let answer = server.send(Method::GET, "/ready", None, None).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(answer.body["status"], "ready");
 }
 
 #[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
