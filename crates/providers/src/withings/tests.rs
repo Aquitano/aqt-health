@@ -109,6 +109,17 @@ fn a_summary_leaves_out_what_the_device_did_not_measure() {
     );
 }
 
+#[test]
+fn an_unreadable_night_of_a_day_around_does_not_hold_up_the_requested_one() {
+    // The first one ends on April 2 and has no start.
+    let nights = json!([
+        {"id": 8, "enddate": 1_775_109_600, "data": {"total_sleep_time": 18_000}},
+        {"id": 9, "startdate": 1_775_001_600, "enddate": 1_775_023_200, "data": {"total_sleep_time": 18_000}},
+    ]);
+    let facts = normalize(SLEEP_SUMMARY, "series", &nights);
+    assert_eq!(facts.as_array().map(Vec::len), Some(1));
+}
+
 #[tokio::test(start_paused = true)]
 async fn asks_for_sleep_day_by_day_and_for_the_days_around() {
     let server = server().await;

@@ -91,7 +91,28 @@ fn a_reading_without_its_value_is_reported() {
         ]),
     )
     .expect_err("a partial day must not replace its previous facts");
-    assert!(error.to_string().contains("could be read"));
+    assert_eq!(error.message, "Google Health weight: cannot read 1 of its items: the point has no value");
+}
+
+#[test]
+fn an_amount_that_is_no_number_is_not_taken_for_zero() {
+    let steps = json!([
+        {"steps": {"interval": interval("07:00:00", "07:05:00"), "count": "many"}},
+        {"steps": {"interval": interval("08:00:00", "08:05:00"), "count": "80"}},
+        {"steps": {"interval": interval("09:00:00", "09:05:00")}},
+    ]);
+    let error = normalize_result("steps", &steps).unwrap_err();
+    assert_eq!(error.message, "Google Health steps: cannot read 1 of its items: count is not a number");
+}
+
+#[test]
+fn an_unreadable_point_of_another_day_does_not_hold_up_the_requested_one() {
+    let ecg = |interval: Value| json!({"electrocardiogram": {"interval": interval}});
+    let points =
+        json!([ecg(interval("07:00:00", "07:01:00")), ecg(json!({"startTime": "2026-04-02T07:00:00Z"}))]);
+    assert_eq!(facts_json(&normalize("electrocardiogram", &points)).as_array().map(Vec::len), Some(1));
+    let requested = json!([ecg(json!({"startTime": "2026-04-01T07:00:00Z"}))]);
+    assert!(normalize_result("electrocardiogram", &requested).is_err());
 }
 
 #[test]

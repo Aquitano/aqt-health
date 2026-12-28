@@ -236,7 +236,7 @@ async fn a_document_stays_while_its_new_version_cannot_be_read(pool: PgPool) {
     };
     store(&pool, &stream, answer(&["a", "b", "c"], None).unwrap().updates).await;
     let refusal = answer(&["a"], Some("b")).expect_err("partial answers must be refused");
-    assert_eq!(refusal, "1 item could be read, but 1 item could not: it has no time");
+    assert_eq!(refusal, "cannot read 1 of its items: it has no time");
     let keys: Vec<String> =
         sqlx::query_scalar("SELECT key FROM documents ORDER BY key").fetch_all(&pool).await.unwrap();
     assert_eq!(keys, ["a", "b", "c"]);

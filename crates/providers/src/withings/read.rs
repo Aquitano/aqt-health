@@ -1,8 +1,10 @@
+use std::ops::RangeInclusive;
+
 use aqt_core::documents::{Content, Document, Sleep, SleepSummary, Stage, StageKind};
 use aqt_core::facts::{Fact, Quantity, Reading};
 use aqt_core::metrics as metric;
 use aqt_core::time::{Timestamp, parse_date};
-use chrono::{DateTime, TimeDelta};
+use chrono::{DateTime, NaiveDate, TimeDelta};
 use serde_json::Value;
 
 use crate::json::{Fields, number};
@@ -133,23 +135,31 @@ fn measure_value(measure: &Value) -> Option<f64> {
     format!("{value}e{power}").parse().ok()
 }
 
-pub fn sleep_summaries(nights: &[&Value]) -> Reading {
+pub fn sleep_summaries(nights: &[&Value], days: &RangeInclusive<NaiveDate>) -> Reading {
     let mut reading = Reading::default();
     for night in nights {
-        let key = night.long("id").map(|id| id.to_string());
-        let (Some(start), Some(end)) = (second(night, "startdate"), second(night, "enddate")) else {
-            reading.skip(key.as_deref(), "a night has no start or end");
-            continue;
-        };
-        let summary = read_summary(night.object("data").unwrap_or(night));
-        if !summary.is_empty() {
-            let sleep = Sleep { stages: Vec::new(), summary: Some(summary) };
-            let content = Content::Sleep(Box::new(sleep));
-            let document = Document { key: key.clone(), start, end: Some(end), content };
-            reading.add(key.as_deref(), Fact::document(document));
+        let unreadable = reading.unreadable.len();
+        read_night(night, &mut reading);
+        // The request reaches a day further on both sides, and what is wrong there takes nothing from the others.
+        if second(night, "enddate").is_some_and(|end| !days.contains(&end.date_naive())) {
+            reading.unreadable.truncate(unreadable);
         }
     }
     reading
+}
+
+fn read_night(night: &Value, reading: &mut Reading) {
+    let key = night.long("id").map(|id| id.to_string());
+    let (Some(start), Some(end)) = (second(night, "startdate"), second(night, "enddate")) else {
+        return reading.skip(key.as_deref(), "a night has no start or end");
+    };
+    let summary = read_summary(night.object("data").unwrap_or(night));
+    if !summary.is_empty() {
+        let sleep = Sleep { stages: Vec::new(), summary: Some(summary) };
+        let content = Content::Sleep(Box::new(sleep));
+        let document = Document { key: key.clone(), start, end: Some(end), content };
+        reading.add(key.as_deref(), Fact::document(document));
+    }
 }
 
 fn read_summary(data: &Value) -> SleepSummary {

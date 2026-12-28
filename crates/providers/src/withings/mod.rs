@@ -180,7 +180,7 @@ impl Provider for Withings {
         let reading = match stream {
             ACTIVITY => read::activity(&records("activities")?),
             MEASURES => read::measures(&records("measuregrps")?),
-            SLEEP_SUMMARY => read::sleep_summaries(&records("series")?),
+            SLEEP_SUMMARY => read::sleep_summaries(&records("series")?, &(first..=last)),
             SLEEP => read::sleep(&records("series")?),
             other => return Err(unknown(other)),
         };

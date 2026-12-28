@@ -316,10 +316,8 @@ impl From<Fact> for FactJson {
 pub struct Reading {
     pub facts: Vec<Fact>,
     pub skipped: Vec<Skipped>,
-    /// How many of the skipped items were not what was expected.
-    pub unreadable: usize,
-    /// The first reason recorded by [`Self::skip`].
-    pub first_unreadable: Option<String>,
+    /// Why items were skipped that were not what was expected.
+    pub unreadable: Vec<String>,
 }
 
 /// An item of an answer that gave no fact.
@@ -349,10 +347,7 @@ impl Reading {
 
     pub fn skip(&mut self, key: Option<&str>, reason: impl Into<String>) {
         let reason = reason.into();
-        if self.first_unreadable.is_none() {
-            self.first_unreadable = Some(reason.clone());
-        }
-        self.unreadable += 1;
+        self.unreadable.push(reason.clone());
         self.skipped.push(Skipped::new(key, reason));
     }
 }
@@ -373,18 +368,8 @@ impl Normalized {
     /// Refuses an answer with any unreadable item. A day is replaced as a whole, so storing a partial answer would
     /// delete facts that the provider failed to return.
     pub fn by_day(days: RangeInclusive<NaiveDate>, mut reading: Reading) -> Result<Self, String> {
-        if reading.unreadable > 0 {
-            let first = reading.first_unreadable.as_deref().unwrap_or("an item could not be read");
-            let count = reading.unreadable;
-            let readable = reading.facts.len();
-            let readable_word = if readable != 1 { "items" } else { "item" };
-            let unreadable_word = if count != 1 { "items" } else { "item" };
-            let summary = if readable == 0 {
-                format!("none of {count} items could be read")
-            } else {
-                format!("{readable} {readable_word} could be read, but {count} {unreadable_word} could not")
-            };
-            return Err(format!("{summary}: {first}"));
+        if let Some(first) = reading.unreadable.first() {
+            return Err(format!("cannot read {} of its items: {first}", reading.unreadable.len()));
         }
         name_documents(&mut reading.facts);
         keep_last_versions(&mut reading.facts);
@@ -577,7 +562,7 @@ mod tests {
         let mut reading = Reading::default();
         reading.skip(None, "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
-        assert_eq!(refusal, "none of 1 items could be read: has no value");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
     }
 
     #[test]
@@ -587,7 +572,7 @@ mod tests {
         reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 60.0));
         reading.skip(Some("broken"), "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
-        assert_eq!(refusal, "1 item could be read, but 1 item could not: has no value");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
     }
 
     #[test]
@@ -597,7 +582,7 @@ mod tests {
         reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 12.0));
         reading.skip(None, "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
-        assert_eq!(refusal, "none of 1 items could be read: has no value");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
     }
 
     #[test]

@@ -70,7 +70,7 @@ async fn an_unreadable_answer_keeps_the_stored_facts_and_fails_its_stream_only(p
     assert_eq!(server.steps().await, [(day("2026-04-10"), 800.0)]);
     let (status, report) = server.last_sync().await;
     assert_eq!(status, "partial");
-    assert_eq!(report[0]["error"], "none of 1 items could be read: steps are not a number");
+    assert_eq!(report[0]["error"], "cannot read 1 of its items: steps are not a number");
     assert_eq!(report[1]["error"], serde_json::Value::Null);
 }
 
@@ -91,7 +91,7 @@ async fn an_unreadable_day_holds_up_no_later_one_and_is_fetched_until_it_can_be_
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]
-async fn an_unreadable_day_in_a_multi_day_answer_is_retried_alone(pool: PgPool) {
+async fn halving_a_range_finds_its_unreadable_day_and_stores_the_others(pool: PgPool) {
     let fake = Arc::new(Fake::default());
     fake.set_steps("2026-04-05", 800);
     fake.set_steps("2026-04-06", "many");
@@ -100,9 +100,19 @@ async fn an_unreadable_day_in_a_multi_day_answer_is_retried_alone(pool: PgPool) 
 
     assert_eq!(server.steps().await, [(day("2026-04-05"), 800.0), (day("2026-04-07"), 900.0)]);
     let requests = server.fake.take_requests("steps");
-    assert!(requests.contains(&days("2026-04-05", "2026-04-05")));
-    assert!(requests.contains(&days("2026-04-06", "2026-04-06")));
-    assert!(requests.contains(&days("2026-04-07", "2026-04-07")));
+    let refused = requests.iter().position(|request| *request == days("2026-04-01", "2026-04-07")).unwrap();
+    assert_eq!(
+        requests[refused + 1..],
+        [
+            days("2026-04-01", "2026-04-04"),
+            days("2026-04-05", "2026-04-07"),
+            days("2026-04-05", "2026-04-06"),
+            days("2026-04-05", "2026-04-05"),
+            days("2026-04-06", "2026-04-06"),
+            days("2026-04-07", "2026-04-07"),
+            days("2026-04-08", "2026-04-10"),
+        ]
+    );
     assert_eq!(server.last_sync().await.0, "partial");
 }
 

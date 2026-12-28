@@ -34,7 +34,10 @@ pub fn read(google: &GoogleType, answer: &Answer) -> Result<Normalized, Provider
         return read_account(google, answer);
     }
     let (first, last) = days(&answer.request)?;
-    let field = google.field();
+    let field = match google.facts {
+        Facts::Track => EXERCISE.to_owned(),
+        _ => google.field(),
+    };
     let mut reading = Reading::default();
     let pages = parse(&answer.pages)?;
     let mut points: Vec<&Value> = Vec::new();
@@ -47,39 +50,58 @@ pub fn read(google: &GoogleType, answer: &Answer) -> Result<Normalized, Provider
             .sort_by_key(|point| point.object(EXERCISE).and_then(|exercise| exercise.instant("updateTime")));
     }
     for point in points {
-        let key = key(point);
-        let (field, facts) = match google.facts {
-            Facts::Track => (EXERCISE, &google.facts),
-            _ => (&*field, &google.facts),
-        };
-        let Some(body) = point.object(field) else {
-            // A day without a total has nothing recorded.
-            if !matches!(google.endpoint, Endpoint::DailyRollUp) {
-                reading.skip(key, format!("the point has no {field}"));
-            }
-            continue;
-        };
-        let Some(when) = when(point, body) else {
-            reading.skip(key, "the point has no time");
-            continue;
-        };
-        let point = Point { key, body, when };
-        match facts {
-            Facts::Metrics(metrics) => read_metrics(&point, metrics, &mut reading),
-            Facts::MetricsAndDocument(metrics) => {
-                read_metrics(&point, metrics, &mut reading);
-                reading.add(key, read_document(&point, google.data_type(), body));
-            }
-            Facts::ActiveMinutes => read_active_minutes(&point, &mut reading),
-            Facts::Sleep => reading.add(key, read_sleep(&point)),
-            Facts::Workout => reading.add(key, read_workout(&point)),
-            Facts::Track => read_track(&point, &answer.pages, &mut reading),
-            Facts::Document => reading.add(key, read_document(&point, google.data_type(), body)),
-            Facts::Account => {}
+        let unreadable = reading.unreadable.len();
+        read_point(google, point, &field, &answer.pages, &mut reading);
+        // Some filters reach further than the requested days, and what is wrong there takes nothing from them.
+        if reading.unreadable.len() > unreadable
+            && day(google, point, &field).is_some_and(|day| !(first..=last).contains(&day))
+        {
+            reading.unreadable.truncate(unreadable);
         }
     }
     Normalized::by_day(first..=last, reading)
         .map_err(|problem| ProviderError::invalid_answer(format!("Google Health {}: {problem}", google.code)))
+}
+
+/// The day the facts of a point belong to, like [`Fact::day`]. Known even when the rest cannot be read.
+fn day(google: &GoogleType, point: &Value, field: &str) -> Option<NaiveDate> {
+    let body = point.object(field)?;
+    if let Some(interval) = body.object("interval") {
+        let time = if matches!(google.facts, Facts::Sleep) { "endTime" } else { "startTime" };
+        return Some(interval.instant(time)?.date_naive());
+    }
+    match when(point, body)? {
+        When::On(date) => Some(date),
+        When::At(at) | When::Between(at, _) => Some(at.date_naive()),
+    }
+}
+
+fn read_point(google: &GoogleType, point: &Value, field: &str, pages: &[Page], reading: &mut Reading) {
+    let key = key(point);
+    let Some(body) = point.object(field) else {
+        // A day without a total has nothing recorded.
+        if !matches!(google.endpoint, Endpoint::DailyRollUp) {
+            reading.skip(key, format!("the point has no {field}"));
+        }
+        return;
+    };
+    let Some(when) = when(point, body) else {
+        return reading.skip(key, "the point has no time");
+    };
+    let point = Point { key, body, when };
+    match &google.facts {
+        Facts::Metrics(metrics) => read_metrics(&point, metrics, reading),
+        Facts::MetricsAndDocument(metrics) => {
+            read_metrics(&point, metrics, reading);
+            reading.add(key, read_document(&point, google.data_type(), body));
+        }
+        Facts::ActiveMinutes => read_active_minutes(&point, reading),
+        Facts::Sleep => reading.add(key, read_sleep(&point)),
+        Facts::Workout => reading.add(key, read_workout(&point)),
+        Facts::Track => read_track(&point, pages, reading),
+        Facts::Document => reading.add(key, read_document(&point, google.data_type(), body)),
+        Facts::Account => {}
+    }
 }
 
 fn parse(pages: &[Page]) -> Result<Vec<Value>, ProviderError> {
@@ -130,7 +152,12 @@ fn read_metrics(point: &Point<'_>, metrics: &[Reads], reading: &mut Reading) {
             .expect("the table names metrics and contexts of the catalog");
         let can_be_zero = matches!(point.when, When::At(_)) && quantity.metric.range.contains(0.0);
         let found = match field.split('.').try_fold(point.body, |value, name| value.get(name)) {
-            Some(value) => number(value),
+            Some(value) => {
+                let Some(value) = number(value) else {
+                    return reading.skip(point.key, format!("{field} is not a number"));
+                };
+                Some(value)
+            }
             // Google leaves out a number that is zero. A speed can be, and a heart rate cannot.
             None => can_be_zero.then_some(0.0),
         };
