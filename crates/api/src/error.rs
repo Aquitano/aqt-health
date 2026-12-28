@@ -78,6 +78,10 @@ impl ApiError {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
     }
 
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
     pub fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Unexpected server error")
     }
@@ -114,8 +118,9 @@ impl From<Error> for ApiError {
             Error::Validation(details) => Self::invalid(details),
             Error::NotFound(message) => Self::not_found(message),
             Error::Conflict(message) => Self::new(StatusCode::CONFLICT, "conflict", message),
-            Error::Provider(ref cause) => {
-                let failed = Self::new(StatusCode::BAD_GATEWAY, "provider_failed", cause.message.clone());
+            Error::Provider(_) => {
+                let failed =
+                    Self::new(StatusCode::BAD_GATEWAY, "provider_failed", "The provider request failed");
                 Self { cause: Some(error.into()), ..failed }
             }
             Error::Database(_) => Self { cause: Some(error.into()), ..Self::internal() },

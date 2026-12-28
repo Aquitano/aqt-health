@@ -114,6 +114,25 @@ async fn errors_have_one_shape_and_name_the_request(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
+async fn a_browser_gets_an_html_error_for_a_malformed_oauth_callback(pool: PgPool) {
+    let server = start(pool).await;
+    let answer = server
+        .send_with_accept(
+            Method::GET,
+            "/connections/google/callback?code=one&code=two",
+            None,
+            None,
+            Some("text/html"),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(answer.headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert!(answer.body.as_str().unwrap().contains("Connection failed"));
+}
+
+#[sqlx::test(migrator = "aqt_storage::MIGRATOR")]
 async fn a_production_server_shows_its_document_to_clients_only(pool: PgPool) {
     let private = aqt_api::ApiSettings { public_docs: false, ..SETTINGS };
     let production = start_with(pool.clone(), private).await;

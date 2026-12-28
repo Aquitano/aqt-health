@@ -116,9 +116,13 @@ impl Sources {
         let now = self.clock.now();
         let provider = self.providers.get(provider)?;
         let oauth = oauth(&**provider)?;
-        if let Some(error) = callback.error {
-            warn!(provider = provider.code(), error, "connection_refused");
-            return Err(Error::invalid("error", IssueCode::InvalidState, error));
+        if callback.error.is_some() {
+            warn!(provider = provider.code(), "connection_refused");
+            return Err(Error::invalid(
+                "error",
+                IssueCode::InvalidState,
+                "the provider refused the connection",
+            ));
         }
         let (Some(code), Some(state)) = (callback.code, callback.state) else {
             let missing = ["code", "state"].map(ValidationIssue::required);

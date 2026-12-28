@@ -8,7 +8,8 @@ use aqt_services::sources::{Callback, Connected, ConnectionStarted, SourceUpdate
 use aqt_services::syncs::SyncRequest;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -126,14 +127,44 @@ struct CallbackQuery {
 #[utoipa::path(
     get, path = "/connections/{provider}/callback", tag = SOURCES, security(()),
     params(("provider" = String, Path), CallbackQuery),
-    responses((status = 200, body = Connected), (status = 400), (status = 404), (status = 409), (status = 502)),
+    responses(
+        (status = 200, content((Connected = "application/json"), (String = "text/html"))),
+        (status = 400, body = String, content_type = "text/html"),
+        (status = 404, body = String, content_type = "text/html"),
+        (status = 409, body = String, content_type = "text/html"),
+        (status = 500, body = String, content_type = "text/html"),
+        (status = 502, body = String, content_type = "text/html"),
+    ),
 )]
 async fn finish_connection(
     State(app): State<Arc<App>>,
     Path(provider): Path<String>,
-    Query(CallbackQuery { code, state, error }): Query<CallbackQuery>,
-) -> Result<Json<Connected>, ApiError> {
-    Ok(Json(app.sources.complete(&provider, Callback { code, state, error }).await?))
+    query: Result<Query<CallbackQuery>, ApiError>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let result = match query {
+        Ok(Query(CallbackQuery { code, state, error })) => {
+            app.sources.complete(&provider, Callback { code, state, error }).await.map_err(ApiError::from)
+        }
+        Err(error) => Err(error),
+    };
+    let accept = headers.get(header::ACCEPT).and_then(|accept| accept.to_str().ok()).unwrap_or_default();
+    if !accept.contains("text/html") {
+        return Ok(Json(result?).into_response());
+    }
+    let (status, title, advice) = match result {
+        Ok(_) => (StatusCode::OK, "Connected", "You can close this tab and return to aqt-health."),
+        Err(error) => {
+            error.log();
+            (error.status(), "Connection failed", "Return to aqt-health and try connecting again.")
+        }
+    };
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{title}</title><h1>{title}</h1><p>{advice}</p>"
+    );
+    let headers =
+        [(header::CACHE_CONTROL, "no-store"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'")];
+    Ok((status, headers, Html(body)).into_response())
 }
 
 #[derive(Deserialize, IntoParams)]
