@@ -50,7 +50,17 @@ const server = Bun.serve({
       case "/moved":
         return Response.redirect("/target", 302);
       case "/gateway":
-        return Response.json({ message: "Service unavailable" }, { status: 503 });
+        return Response.json({ message: "Service unavailable" }, { status: 503, headers: { "x-request-id": "req-gateway" } });
+      case "/validation":
+        return Response.json(
+          { error: { code: "invalid_request", message: "The request is invalid", requestId: "req-validation", details: [{ field: "first", code: "invalid_format", message: "must be a date" }] } },
+          { status: 400, headers: { "x-request-id": "req-validation" } },
+        );
+      case "/validation-header":
+        return Response.json(
+          { error: { code: "invalid_request", message: "The request is invalid", details: [{ field: "first", code: "invalid_format", message: "must be a date" }] } },
+          { status: 400, headers: { "x-request-id": "req-validation-header" } },
+        );
       case "/openapi":
         return Response.json({
           paths: {
@@ -135,6 +145,23 @@ describe("commands", () => {
   test("keys are created with a role and revoked by ID", async () => {
     expect(await requestOf("create-key", "agent", "role=reader")).toMatchObject({ path: "/keys", body: { name: "agent", role: "reader" } });
     expect(await requestOf("revoke-key", "4")).toMatchObject({ method: "DELETE", path: "/keys/4" });
+  });
+
+  test("key and source settings are validated before a request", async () => {
+    const before = seen.length;
+    for (const argv of [
+      ["create-key", "agent"],
+      ["create-key", "agent", "role=bad"],
+      ["create-key", "bad name", "role=reader"],
+      ["create-key", "agent", "role=reader", "extra=x"],
+      ["configure", "1", "cadenceMinutes=14"],
+      ["configure", "1", "cadenceMinutes=1.5"],
+      ["configure", "1", "lookbackDays=91"],
+      ["connect", "google_health", "unexpected=x"],
+    ]) {
+      expect((await cli(...argv)).exitCode).toBe(2);
+    }
+    expect(seen.length).toBe(before);
   });
 
   test("wrong usage names the right one and sends nothing", async () => {
@@ -227,7 +254,22 @@ describe("requests", () => {
   test("an error without the API's envelope is wrapped in one", async () => {
     const { exitCode, error } = await cli("get", "gateway");
     expect(exitCode).toBe(1);
-    expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}' } });
+    expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}', status: 503, requestId: "req-gateway" } });
+  });
+
+  test.each([
+    ["validation", "req-validation"],
+    ["validation-header", "req-validation-header"],
+  ])("an API error of %s keeps its machine-readable fields", async (path, requestId) => {
+    expect((await cli("get", path)).error).toEqual({
+      error: {
+        code: "invalid_request",
+        message: "The request is invalid",
+        requestId,
+        status: 400,
+        details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
+      },
+    });
   });
 
   test("a path cannot leave the base URL", async () => {
@@ -255,6 +297,26 @@ describe("requests", () => {
     expect(json).toEqual({ items: [] });
     expect(connections).toBe(3);
   }, 10_000);
+
+  test.each([
+    ["a write", ["create-key", "agent", "role=reader"]],
+    ["an OAuth callback", ["get", "connections/google_health/callback"]],
+  ])("%s is not sent again after a dropped connection", async (_, argv) => {
+    let connections = 0;
+    const dropping = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open: () => void connections++,
+        data: (socket) => void socket.end(),
+      },
+    });
+    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, ...argv);
+    dropping.stop(true);
+    expect(exitCode).toBe(1);
+    expect(error).toMatchObject({ error: { code: "network_error" } });
+    expect(connections).toBe(1);
+  });
 
   test("a URL that is not http or a missing key is a usage error", async () => {
     const wrongUrl = recording();
