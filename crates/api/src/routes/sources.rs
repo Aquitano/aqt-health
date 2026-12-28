@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use aqt_core::validation::IssueCode;
 use aqt_providers::{Access, Provider};
 use aqt_queries::sources::{self, SourceReport};
 use aqt_queries::syncs::{self, Sync};
@@ -8,11 +7,10 @@ use aqt_services::App;
 use aqt_services::sources::{Callback, Connected, ConnectionStarted, SourceUpdate};
 use aqt_services::syncs::SyncRequest;
 use axum::Json;
-use axum::extract::{RawQuery, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use url::form_urlencoded;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -117,7 +115,7 @@ async fn start_connection(
     Ok((StatusCode::CREATED, Json(app.sources.connect(&provider).await?)))
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct CallbackQuery {
     code: Option<String>,
@@ -129,119 +127,44 @@ struct CallbackQuery {
 #[utoipa::path(
     get, path = "/connections/{provider}/callback", tag = SOURCES, security(()),
     params(("provider" = String, Path), CallbackQuery),
-    responses((status = 200, body = Connected), (status = 400), (status = 404), (status = 409), (status = 502)),
+    responses(
+        (status = 200, content((Connected = "application/json"), (String = "text/html"))),
+        (status = 400, body = String, content_type = "text/html"),
+        (status = 404, body = String, content_type = "text/html"),
+        (status = 409, body = String, content_type = "text/html"),
+        (status = 500, body = String, content_type = "text/html"),
+        (status = 502, body = String, content_type = "text/html"),
+    ),
 )]
 async fn finish_connection(
     State(app): State<Arc<App>>,
     Path(provider): Path<String>,
-    RawQuery(raw_query): RawQuery,
+    query: Result<Query<CallbackQuery>, ApiError>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let wants_html = accepts_html(&headers);
-    let CallbackQuery { code, state, error } = match callback_query(raw_query.as_deref()) {
-        Ok(callback) => callback,
-        Err(error) if wants_html => {
-            let status = error.status();
-            error.log();
-            return Ok(connection_page(status, false));
+    let result = match query {
+        Ok(Query(CallbackQuery { code, state, error })) => {
+            app.sources.complete(&provider, Callback { code, state, error }).await.map_err(ApiError::from)
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
     };
-    match app.sources.complete(&provider, Callback { code, state, error }).await {
-        Ok(_connected) if wants_html => Ok(connection_page(StatusCode::OK, true)),
-        Ok(connected) => Ok(Json(connected).into_response()),
-        Err(error) if wants_html => {
-            let error: ApiError = error.into();
-            let status = error.status();
+    let accept = headers.get(header::ACCEPT).and_then(|accept| accept.to_str().ok()).unwrap_or_default();
+    if !accept.contains("text/html") {
+        return Ok(Json(result?).into_response());
+    }
+    let (status, title, advice) = match result {
+        Ok(_) => (StatusCode::OK, "Connected", "You can close this tab and return to aqt-health."),
+        Err(error) => {
             error.log();
-            Ok(connection_page(status, false))
+            (error.status(), "Connection failed", "Return to aqt-health and try connecting again.")
         }
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn callback_query(raw_query: Option<&str>) -> Result<CallbackQuery, ApiError> {
-    let mut callback = CallbackQuery { code: None, state: None, error: None };
-    for (name, value) in form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
-        let target = match name.as_ref() {
-            "code" => &mut callback.code,
-            "state" => &mut callback.state,
-            "error" => &mut callback.error,
-            _ => continue,
-        };
-        if target.is_some() {
-            return Err(ApiError::invalid_field(
-                name.as_ref(),
-                IssueCode::InvalidFormat,
-                "must be provided at most once",
-            ));
-        }
-        *target = Some(value.into_owned());
-    }
-    Ok(callback)
-}
-
-fn accepts_html(headers: &HeaderMap) -> bool {
-    headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(|accept| {
-        accept.split(',').any(|entry| {
-            let mut parts = entry.split(';');
-            let media_type = parts.next().unwrap_or_default().trim();
-            if !media_type.eq_ignore_ascii_case("text/html") {
-                return false;
-            }
-            !parts.any(|parameter| {
-                let Some((name, value)) = parameter.trim().split_once('=') else { return false };
-                name.trim().eq_ignore_ascii_case("q")
-                    && value.trim().parse::<f32>().ok().is_some_and(|quality| quality <= 0.0)
-            })
-        })
-    })
-}
-
-fn connection_page(status: StatusCode, connected: bool) -> Response {
-    let body = if connected {
-        "<!doctype html><meta charset=\"utf-8\"><title>Connected</title><h1>Connected</h1><p>You can close this tab and return to aqt-health.</p>"
-    } else {
-        "<!doctype html><meta charset=\"utf-8\"><title>Connection failed</title><h1>Connection failed</h1><p>Return to aqt-health and try connecting again.</p>"
     };
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'"),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::http::{HeaderMap, HeaderValue};
-
-    use super::{accepts_html, callback_query};
-
-    #[test]
-    fn accepts_only_a_positive_text_html_media_type() {
-        let accepts = |value: &str| {
-            let mut headers = HeaderMap::new();
-            headers.insert("accept", HeaderValue::from_str(value).unwrap());
-            accepts_html(&headers)
-        };
-
-        assert!(accepts("application/json, text/html"));
-        assert!(accepts("TEXT/HTML; q=0.5"));
-        assert!(!accepts("text/html; q=0"));
-        assert!(!accepts("text/html; Q=0.0"));
-        assert!(!accepts("text/htmlish"));
-    }
-
-    #[test]
-    fn callback_query_rejects_duplicate_values() {
-        let error = callback_query(Some("code=one&code=two")).unwrap_err();
-        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
-    }
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>{title}</title><h1>{title}</h1><p>{advice}</p>"
+    );
+    let headers =
+        [(header::CACHE_CONTROL, "no-store"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'")];
+    Ok((status, headers, Html(body)).into_response())
 }
 
 #[derive(Deserialize, IntoParams)]

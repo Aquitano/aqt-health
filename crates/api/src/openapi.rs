@@ -1,5 +1,4 @@
 use utoipa::openapi::path::{Operation, PathItem};
-use utoipa::openapi::schema::{Object, Schema, Type};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::openapi::{Content, OpenApi, Ref, RefOr, Response};
 use utoipa::{Modify, OpenApi as _};
@@ -83,18 +82,6 @@ pub fn complete(document: &mut OpenApi) {
                 description.clone_into(&mut response.description);
                 let body = Content::new(Some(Ref::from_schema_name("ErrorResponse")));
                 response.content.insert("application/json".to_owned(), RefOr::T(body));
-            }
-        }
-    }
-    if let Some(path) = document.paths.paths.get_mut("/connections/{provider}/callback")
-        && let Some(operation) = path.get.as_mut()
-    {
-        for status in ["200", "400", "404", "409", "500", "502"] {
-            if let Some(RefOr::T(response)) = operation.responses.responses.get_mut(status) {
-                response.content.insert(
-                    "text/html".to_owned(),
-                    Content::new(Some(Schema::Object(Object::with_type(Type::String)))).into(),
-                );
             }
         }
     }
