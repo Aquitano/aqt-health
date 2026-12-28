@@ -316,8 +316,8 @@ impl From<Fact> for FactJson {
 pub struct Reading {
     pub facts: Vec<Fact>,
     pub skipped: Vec<Skipped>,
-    /// How many of the skipped items were not what was expected.
-    pub unreadable: usize,
+    /// Why items were skipped that were not what was expected.
+    pub unreadable: Vec<String>,
 }
 
 /// An item of an answer that gave no fact.
@@ -346,7 +346,8 @@ impl Reading {
     }
 
     pub fn skip(&mut self, key: Option<&str>, reason: impl Into<String>) {
-        self.unreadable += 1;
+        let reason = reason.into();
+        self.unreadable.push(reason.clone());
         self.skipped.push(Skipped::new(key, reason));
     }
 }
@@ -364,13 +365,11 @@ impl Normalized {
     /// Gives every requested day its facts. Facts of other days are dropped, because the answer is complete
     /// only for the days it was requested for.
     ///
-    /// Refuses an answer with items of which none could be read. Then its format has changed, and what is stored
-    /// is better than nothing.
+    /// Refuses an answer with any unreadable item. A day is replaced as a whole, so storing a partial answer would
+    /// delete facts that the provider failed to return.
     pub fn by_day(days: RangeInclusive<NaiveDate>, mut reading: Reading) -> Result<Self, String> {
-        if let (true, true, Some(first)) =
-            (reading.facts.is_empty(), reading.unreadable > 0, reading.skipped.first())
-        {
-            return Err(format!("none of {} items could be read: {}", reading.skipped.len(), first.reason));
+        if let Some(first) = reading.unreadable.first() {
+            return Err(format!("cannot read {} of its items: {first}", reading.unreadable.len()));
         }
         name_documents(&mut reading.facts);
         keep_last_versions(&mut reading.facts);
@@ -563,7 +562,27 @@ mod tests {
         let mut reading = Reading::default();
         reading.skip(None, "has no value");
         let refusal = Normalized::by_day(today, reading).expect_err("refused");
-        assert_eq!(refusal, "none of 1 items could be read: has no value");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
+    }
+
+    #[test]
+    fn a_partial_answer_is_refused_before_it_can_replace_a_day() {
+        let today = day("2026-01-02")..=day("2026-01-02");
+        let mut reading = Reading::default();
+        reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 60.0));
+        reading.skip(Some("broken"), "has no value");
+        let refusal = Normalized::by_day(today, reading).expect_err("refused");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
+    }
+
+    #[test]
+    fn a_refusal_names_the_unreadable_item_after_an_out_of_range_one() {
+        let today = day("2026-01-02")..=day("2026-01-02");
+        let mut reading = Reading::default();
+        reading.add(None, Fact::sample(Quantity::of(HEART_RATE), at("2026-01-02T10:00:00Z"), 12.0));
+        reading.skip(None, "has no value");
+        let refusal = Normalized::by_day(today, reading).expect_err("refused");
+        assert_eq!(refusal, "cannot read 1 of its items: has no value");
     }
 
     #[test]

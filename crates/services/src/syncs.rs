@@ -345,30 +345,34 @@ impl Engine {
     ) -> Result<(), Failure> {
         let mut unreadable = None;
         for request in &plan.requests {
-            let by_days = matches!(request, Request::Days(..));
-            let is_done = match request {
-                Request::Days(first, last) if sync.is_interrupted => {
-                    let (since, today) = (sync.created_at, self.clock.now().date_naive());
-                    facts::were_checked_since(&self.pool, plan.stored.id, (*first, *last), since, today)
-                        .await?
-                }
-                _ => false,
-            };
             let mut is_new = false;
-            if !is_done {
+            let mut pending = vec![request.clone()];
+            while let Some(request) = pending.pop() {
+                let by_days = matches!(request, Request::Days(..));
+                if let (Request::Days(first, last), true) = (&request, sync.is_interrupted) {
+                    let (since, today) = (sync.created_at, self.clock.now().date_naive());
+                    let days = (*first, *last);
+                    if facts::were_checked_since(&self.pool, plan.stored.id, days, since, today).await? {
+                        continue;
+                    }
+                }
                 let is_continuous = unreadable.is_none();
-                match self.run_request(session, provider, plan, request, is_continuous, report).await {
-                    // The other days may be fine, and the next sync starts at this one again.
+                match self.run_request(session, provider, plan, &request, is_continuous, report).await {
+                    // The other days may be fine, and the next sync starts at the first bad one again.
                     Err(Failure::Provider(error)) if error.kind == ErrorKind::InvalidAnswer => {
-                        if let (Request::Days(first, _), true) = (request, plan.continues && is_continuous) {
-                            streams::advance(&self.pool, plan.stored.id, utc_day(*first).0).await?;
+                        if let Some(halves) = halves(&request) {
+                            pending.extend(halves);
+                            continue;
+                        }
+                        if let (Request::Days(day, _), true) = (&request, plan.continues && is_continuous) {
+                            streams::advance(&self.pool, plan.stored.id, utc_day(*day).0).await?;
                         }
                         unreadable.get_or_insert(error);
                     }
                     result => {
                         result?;
                         // What an interrupted sync repeats is no progress.
-                        is_new = by_days || !sync.is_interrupted;
+                        is_new |= by_days || !sync.is_interrupted;
                     }
                 }
             }
@@ -476,6 +480,14 @@ fn split(first: NaiveDate, last: NaiveDate, at_most: u16) -> Vec<Request> {
         start = end + TimeDelta::days(1);
     }
     requests
+}
+
+/// Splits a request for several days in two, to find the day that cannot be read. The later half comes first,
+/// because the requests are taken from the end.
+fn halves(request: &Request) -> Option<[Request; 2]> {
+    let Request::Days(first, last) = *request else { return None };
+    let middle = first + (last - first) / 2;
+    (first < last).then(|| [Request::Days(middle + TimeDelta::days(1), last), Request::Days(first, middle)])
 }
 
 /// Waits 5, 10, 20, ... minutes, and at most as long as after a success.

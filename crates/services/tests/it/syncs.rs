@@ -70,7 +70,7 @@ async fn an_unreadable_answer_keeps_the_stored_facts_and_fails_its_stream_only(p
     assert_eq!(server.steps().await, [(day("2026-04-10"), 800.0)]);
     let (status, report) = server.last_sync().await;
     assert_eq!(status, "partial");
-    assert_eq!(report[0]["error"], "none of 1 items could be read: steps are not a number");
+    assert_eq!(report[0]["error"], "cannot read 1 of its items: steps are not a number");
     assert_eq!(report[1]["error"], serde_json::Value::Null);
 }
 
@@ -88,6 +88,32 @@ async fn an_unreadable_day_holds_up_no_later_one_and_is_fetched_until_it_can_be_
     server.fake.set_steps("2026-03-12", 700);
     server.pass(HOUR).await;
     assert_eq!(server.steps().await, [(day("2026-03-12"), 700.0), (day("2026-04-10"), 800.0)]);
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn halving_a_range_finds_its_unreadable_day_and_stores_the_others(pool: PgPool) {
+    let fake = Arc::new(Fake::default());
+    fake.set_steps("2026-04-05", 800);
+    fake.set_steps("2026-04-06", "many");
+    fake.set_steps("2026-04-07", 900);
+    let server = start_with(pool, fake).await;
+
+    assert_eq!(server.steps().await, [(day("2026-04-05"), 800.0), (day("2026-04-07"), 900.0)]);
+    let requests = server.fake.take_requests("steps");
+    let refused = requests.iter().position(|request| *request == days("2026-04-01", "2026-04-07")).unwrap();
+    assert_eq!(
+        requests[refused + 1..],
+        [
+            days("2026-04-01", "2026-04-04"),
+            days("2026-04-05", "2026-04-07"),
+            days("2026-04-05", "2026-04-06"),
+            days("2026-04-05", "2026-04-05"),
+            days("2026-04-06", "2026-04-06"),
+            days("2026-04-07", "2026-04-07"),
+            days("2026-04-08", "2026-04-10"),
+        ]
+    );
+    assert_eq!(server.last_sync().await.0, "partial");
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]
@@ -181,4 +207,34 @@ async fn a_new_version_of_the_normalizers_reads_the_log_again(pool: PgPool) {
     assert_eq!(restarted.steps().await, server.steps().await);
     assert_eq!(restarted.steps().await, [(day("2026-04-10"), 800.0)]);
     assert_eq!(restarted.count("batches WHERE normalizer_version = 0").await, 0);
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn an_unreadable_batch_stays_retryable_until_a_later_normalizer_can_read_it(pool: PgPool) {
+    let fake = Arc::new(Fake::default());
+    fake.set_steps("2026-04-10", 800);
+    let server = start_with(pool.clone(), Arc::clone(&fake)).await;
+    let steps_batches =
+        server.count("batches WHERE stream_id = (SELECT id FROM streams WHERE code = 'steps')").await;
+    sqlx::query(
+        "UPDATE batches SET normalizer_version = 0 WHERE stream_id = (SELECT id FROM streams WHERE code = 'steps')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    fake.fail_normalize(true);
+    let unreadable = start_with(pool.clone(), Arc::clone(&fake)).await;
+    assert_eq!(unreadable.steps().await, [(day("2026-04-10"), 800.0)]);
+    assert_eq!(
+        unreadable.count("batches WHERE normalizer_version = 0 AND stream_id = (SELECT id FROM streams WHERE code = 'steps')").await,
+        steps_batches
+    );
+
+    fake.fail_normalize(false);
+    fake.set_normalized_steps(900);
+    let readable = start_with(pool, fake).await;
+    assert_eq!(readable.steps().await, [(day("2026-04-10"), 900.0)]);
+    assert_eq!(readable.count("batches WHERE normalizer_version = 0").await, 0);
+    drop(server);
 }

@@ -30,7 +30,7 @@ pub use oauth::{Granted, OAuth2, OAuthSettings, Tokens};
 pub use withings::Withings;
 
 /// Raise it when a provider reads its answers differently. The server then reads every stored one again.
-pub const NORMALIZER_VERSION: i32 = 1;
+pub const NORMALIZER_VERSION: i32 = 2;
 
 #[async_trait]
 pub trait Provider: Send + Sync {

@@ -48,7 +48,8 @@ pub async fn store(pool: &PgPool, incoming: Incoming<'_>) -> Result<Applied, sql
     Ok(applied)
 }
 
-/// Reads a stored batch again and corrects its facts. What cannot be read any more keeps the facts it has.
+/// Reads a stored batch again and corrects its facts. What cannot be read any more keeps the facts it has,
+/// and is tried again at the next start.
 pub async fn read_again(
     pool: &PgPool,
     providers: &Providers,
@@ -59,20 +60,18 @@ pub async fn read_again(
     let (providers, read_origin) = (providers.clone(), origin.clone());
     let normalized = tokio::task::spawn_blocking(move || normalize(&providers, &read_origin, batch)).await;
     let normalized = normalized.unwrap_or_else(|panic| Err(panic.to_string()));
-    let mut tx = begin_write(pool).await?;
-    let applied = match normalized {
-        Ok(normalized) => {
-            let source = (&*origin.provider, &*origin.account);
-            let provenance = Provenance { stream_id, batch_id: id, received_at, source, is_repeated: true };
-            let applied = facts::apply(&mut tx, provenance, normalized).await?;
-            refresh_buckets(&mut tx, &applied.touched).await?;
-            Ok(applied)
-        }
-        Err(problem) => Err(problem),
+    let normalized = match normalized {
+        Ok(normalized) => normalized,
+        Err(problem) => return Ok(Err(problem)),
     };
+    let mut tx = begin_write(pool).await?;
+    let source = (&*origin.provider, &*origin.account);
+    let provenance = Provenance { stream_id, batch_id: id, received_at, source, is_repeated: true };
+    let applied = facts::apply(&mut tx, provenance, normalized).await?;
+    refresh_buckets(&mut tx, &applied.touched).await?;
     log::mark_normalized(&mut *tx, id, NORMALIZER_VERSION).await?;
     tx.commit().await?;
-    Ok(applied)
+    Ok(Ok(applied))
 }
 
 fn normalize(providers: &Providers, origin: &Origin, batch: Batch) -> Result<Normalized, String> {
