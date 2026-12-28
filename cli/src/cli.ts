@@ -111,7 +111,11 @@ const groups: Record<string, Record<string, Command>> = {
       usage: "[provider] [name=phone] [url=]",
       about: "Pair a phone with a QR code, or get the page that connects an account of a provider",
       show: show.connect,
-      run: (call) => (call.argument === undefined ? pairPhone(call) : connectProvider(call)),
+      run: (call) => {
+        const { config, argument, fields } = call;
+        if (argument === undefined) return pairPhone(call);
+        return withValid(NoFields(fields), () => send(config, "POST", `connections/${encodeURIComponent(argument)}`));
+      },
     },
     disconnect: {
       usage: "<source>",
@@ -121,10 +125,14 @@ const groups: Record<string, Record<string, Command>> = {
     configure: {
       usage: "<source> [syncEnabled=] [cadenceMinutes=] [lookbackDays=] [enable=streams] [disable=streams]",
       about: "Change how a source syncs",
-      run: ({ config, argument, fields }) => {
-        const update = sourceUpdate(fields);
-        return update.ok ? withSource(config, argument, (id) => send(config, "PATCH", `sources/${id}`, update.value)) : Promise.resolve(update);
-      },
+      run: ({ config, argument, fields }) =>
+        withValid(SourceSettings(fields), ({ enable = "", disable = "", ...settings }) => {
+          const streams = Object.fromEntries([
+            ...list(enable).map((stream) => [stream, true] as const),
+            ...list(disable).map((stream) => [stream, false] as const),
+          ]);
+          return withSource(config, argument, (id) => send(config, "PATCH", `sources/${id}`, { ...settings, streams }));
+        }),
     },
     sync: {
       usage: "[source] [streams=a,b] [first=2020-01-01] [last=]",
@@ -143,10 +151,8 @@ const groups: Record<string, Record<string, Command>> = {
     "create-key": {
       usage: "<name> role=<reader|ingest|owner>",
       about: "Create a key, which is shown once",
-      run: ({ config, argument, fields }) => {
-        const key = newKey(argument, fields);
-        return key.ok ? send(config, "POST", "keys", key.value) : Promise.resolve(key);
-      },
+      run: ({ config, argument, fields }) =>
+        withValid(KeyName({ name: argument }), ({ name }) => withValid(KeyFields(fields), ({ role }) => send(config, "POST", "keys", { name, role }))),
     },
     "revoke-key": {
       usage: "<id>",
@@ -279,8 +285,9 @@ function parseJson(text: string): unknown {
   }
 }
 
-const connectionCode = (error: unknown) =>
-  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+// The server never got a refused request. It may have got a dropped one, so that is only sent again if it can be repeated.
+const isRetryable = (error: unknown, isRepeatable: boolean) =>
+  error instanceof Error && "code" in error && (error.code === "ECONNREFUSED" || (isRepeatable && error.code === "ECONNRESET"));
 
 // A socket-activated server stops its proxy 0.2 to 1.5s after the app exits when idle (measured
 // under load), and a request that lands in between is dropped. Two retries 2s apart cover a gap of
@@ -288,18 +295,13 @@ const connectionCode = (error: unknown) =>
 const RECONNECT_DELAY_MS = 2_000;
 const RECONNECT_RETRIES = 2;
 
-async function fetchReconnecting(
-  url: URL,
-  init: RequestInit,
-  shouldRetry: (error: unknown) => boolean,
-  retriesLeft = RECONNECT_RETRIES,
-): Promise<Response> {
+async function fetchReconnecting(url: URL, init: RequestInit, isRepeatable: boolean, retriesLeft = RECONNECT_RETRIES): Promise<Response> {
   try {
     return await fetch(url, init);
   } catch (error) {
-    if (retriesLeft === 0 || !shouldRetry(error)) throw error;
+    if (retriesLeft === 0 || !isRetryable(error, isRepeatable)) throw error;
     await Bun.sleep(RECONNECT_DELAY_MS);
-    return fetchReconnecting(url, init, shouldRetry, retriesLeft - 1);
+    return fetchReconnecting(url, init, isRepeatable, retriesLeft - 1);
   }
 }
 
@@ -308,11 +310,9 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
     requestError("network_error", `Could not reach ${url.pathname} on ${url.origin}: ${String(error)}`);
   let response: Response;
   try {
-    const shouldRetry = (error: unknown) => {
-      const code = connectionCode(error);
-      return code === "ECONNREFUSED" || (method === "GET" && !url.pathname.endsWith("/callback") && code === "ECONNRESET");
-    };
-    response = await fetchReconnecting(url, {
+    // An OAuth callback uses up its code, although it is a GET.
+    const isRepeatable = method === "GET" && !url.pathname.endsWith("/callback");
+    const init: RequestInit = {
       method,
       ...(body !== undefined && { body }),
       headers: {
@@ -322,7 +322,8 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
       },
       // A followed redirect could carry the API key somewhere else.
       redirect: "manual",
-    }, shouldRetry);
+    };
+    response = await fetchReconnecting(url, init, isRepeatable);
   } catch (error) {
     return networkError(error);
   }
@@ -341,32 +342,15 @@ async function requestJson(config: Config, url: URL, method: Method = "GET", bod
   const json = parseJson(text);
   if (!response.ok) {
     const apiError = ApiError(json);
-    const isApiError = !(apiError instanceof type.errors);
-    const requestId = response.headers.get("x-request-id") ?? undefined;
-    const body = isApiError
-      ? {
-          ...apiError,
-          error: {
-            ...apiError.error,
-            status: response.status,
-            ...(apiError.error.requestId === undefined && requestId !== undefined && { requestId }),
-          },
-        }
-      : {
-          error: {
-            code: `http_${response.status}`,
-            message: text || response.statusText,
-            status: response.status,
-            ...(requestId !== undefined && { requestId }),
-          },
-        };
-    return { ok: false, failure: { exitCode: 1, body } };
+    const known = apiError instanceof type.errors ? { code: `http_${response.status}`, message: text || response.statusText } : apiError.error;
+    const requestId = response.headers.get("x-request-id");
+    return { ok: false, failure: { exitCode: 1, body: { error: { ...(requestId && { requestId }), ...known, status: response.status } } } };
   }
   if (json === undefined) return requestError("invalid_response", `${url.pathname} did not return JSON`);
   return ok(json);
 }
 
-const ApiError = type({ error: { code: "string", message: "string", "requestId?": "string", "details?": "unknown" } });
+const ApiError = type({ error: { code: "string", message: "string" } });
 const Page = type({ items: "unknown[]", "next?": "number" });
 
 async function read(config: Config, path: string, fields: Fields, { all, maxItems }: Flags): Promise<Result<unknown>> {
@@ -475,54 +459,23 @@ Waiting for the phone. Ctrl+C stops waiting, and the code still works.
 
 const list = (text: string) => text.split(",").map((item) => item.trim()).filter(Boolean);
 
-function sourceUpdate({ syncEnabled, cadenceMinutes, lookbackDays, enable, disable, ...unknown }: Fields): Result<object> {
-  const [field] = Object.keys(unknown);
-  if (field) return usageError(`configure does not take ${field}`);
-  if (syncEnabled !== undefined && !["true", "false"].includes(syncEnabled)) return usageError("syncEnabled must be true or false");
-  const cadence = integerInRange("cadenceMinutes", cadenceMinutes, 15, 10_080);
-  if (!cadence.ok) return cadence;
-  const lookback = integerInRange("lookbackDays", lookbackDays, 1, 90);
-  if (!lookback.ok) return lookback;
-  const streams = Object.fromEntries([
-    ...list(enable ?? "").map((stream) => [stream, true] as const),
-    ...list(disable ?? "").map((stream) => [stream, false] as const),
-  ]);
-  return ok({
-    ...(syncEnabled !== undefined && { syncEnabled: syncEnabled === "true" }),
-    ...(cadence.value !== undefined && { cadenceMinutes: cadence.value }),
-    ...(lookback.value !== undefined && { lookbackDays: lookback.value }),
-    streams,
-  });
-}
+/** Runs a command with what was checked, or says what is wrong with it. */
+const withValid = <T>(checked: T | type.errors, use: (value: T) => Promise<Result<unknown>>): Promise<Result<unknown>> =>
+  checked instanceof type.errors ? Promise.resolve(usageError(checked.summary)) : use(checked);
 
-function integerInRange(name: string, value: string | undefined, min: number, max: number): Result<number | undefined> {
-  if (value === undefined) return ok(undefined);
-  if (!/^\d+$/.test(value)) return usageError(`${name} must be a whole number between ${min} and ${max}`);
-  const number = Number(value);
-  return Number.isSafeInteger(number) && number >= min && number <= max
-    ? ok(number)
-    : usageError(`${name} must be a whole number between ${min} and ${max}`);
-}
-
-function newKey(name: string | undefined, fields: Fields): Result<object> {
-  const [field] = Object.keys(fields).filter((field) => field !== "role");
-  if (field) return usageError(`create-key does not take ${field}`);
-  if (name === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
-    return usageError("create-key name must be 1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit");
-  }
-  const role = fields.role;
-  if (role === undefined || !["reader", "ingest", "owner"].includes(role)) {
-    return usageError("create-key needs role=reader, role=ingest or role=owner");
-  }
-  return ok({ name, role });
-}
-
-function connectProvider({ config, argument, fields }: Call): Promise<Result<unknown>> {
-  const [field] = Object.keys(fields);
-  return field
-    ? Promise.resolve(usageError(`connect ${argument ?? "provider"} does not take ${field}`))
-    : send(config, "POST", `connections/${encodeURIComponent(argument ?? "")}`);
-}
+const NoFields = type({ "+": "reject" });
+const SourceSettings = type({
+  "+": "reject",
+  "syncEnabled?": type("'true' | 'false'").pipe((enabled) => enabled === "true"),
+  "cadenceMinutes?": type("string.integer.parse").to("15 <= number <= 10080"),
+  "lookbackDays?": type("string.integer.parse").to("1 <= number <= 90"),
+  "enable?": "string",
+  "disable?": "string",
+});
+const KeyName = type({
+  name: type(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).describe("1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit"),
+});
+const KeyFields = type({ "+": "reject", role: "'reader' | 'ingest' | 'owner'" });
 
 const Parameter = type({ name: "string", in: "string", "required?": "boolean", "description?": "string", "schema?": "object" });
 const Operation = type({ "summary?": "string", "description?": "string", "parameters?": Parameter.array() });

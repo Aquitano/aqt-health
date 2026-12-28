@@ -257,21 +257,15 @@ describe("requests", () => {
     expect(error).toEqual({ error: { code: "http_503", message: '{"message":"Service unavailable"}', status: 503, requestId: "req-gateway" } });
   });
 
-  test("an API error keeps its machine-readable fields", async () => {
-    expect((await cli("get", "validation")).error).toEqual({
+  test.each([
+    ["validation", "req-validation"],
+    ["validation-header", "req-validation-header"],
+  ])("an API error of %s keeps its machine-readable fields", async (path, requestId) => {
+    expect((await cli("get", path)).error).toEqual({
       error: {
         code: "invalid_request",
         message: "The request is invalid",
-        requestId: "req-validation",
-        status: 400,
-        details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
-      },
-    });
-    expect((await cli("get", "validation-header")).error).toEqual({
-      error: {
-        code: "invalid_request",
-        message: "The request is invalid",
-        requestId: "req-validation-header",
+        requestId,
         status: 400,
         details: [{ field: "first", code: "invalid_format", message: "must be a date" }],
       },
@@ -304,43 +298,25 @@ describe("requests", () => {
     expect(connections).toBe(3);
   }, 10_000);
 
-  test("a connection dropped before a write response is not retried", async () => {
+  test.each([
+    ["a write", ["create-key", "agent", "role=reader"]],
+    ["an OAuth callback", ["get", "connections/google_health/callback"]],
+  ])("%s is not sent again after a dropped connection", async (_, argv) => {
     let connections = 0;
     const dropping = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
         open: () => void connections++,
-        data(socket) {
-          socket.end();
-        },
+        data: (socket) => void socket.end(),
       },
     });
-    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, "create-key", "agent", "role=reader");
+    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, ...argv);
     dropping.stop(true);
     expect(exitCode).toBe(1);
     expect(error).toMatchObject({ error: { code: "network_error" } });
     expect(connections).toBe(1);
-  }, 10_000);
-
-  test("an OAuth callback is not retried after a dropped response", async () => {
-    let connections = 0;
-    const dropping = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        open: () => void connections++,
-        data(socket) {
-          socket.end();
-        },
-      },
-    });
-    const { exitCode, error } = await cliAt(`http://127.0.0.1:${dropping.port}`, "get", "connections/google_health/callback");
-    dropping.stop(true);
-    expect(exitCode).toBe(1);
-    expect(error).toMatchObject({ error: { code: "network_error" } });
-    expect(connections).toBe(1);
-  }, 10_000);
+  });
 
   test("a URL that is not http or a missing key is a usage error", async () => {
     const wrongUrl = recording();
